@@ -1,0 +1,61 @@
+name: Publish
+
+# A tag such as v0.1.0 publishes that version. Started by hand, the workflow
+# rehearses, that is, it does everything except the upload, unless told otherwise.
+#
+# npm authenticates this workflow in one of two ways:
+# - Trusted publishing, configured on npmjs.com for this repository, workflow and
+#   the environment "npm". No secret is needed. It requires an existing package.
+# - The secret NPM_TOKEN of that environment, needed for the very first release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Really publish the version in package.json
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # For trusted publishing and the provenance statement.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Trusted publishing needs npm 11.5.1 or later, which comes with Node.js 24.
+      # No cache: a poisoned one could end up in the package.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run test:browser
+      - run: npm run test:package
+      - run: npm pack --dry-run
+      - name: Publish
+        if: github.event_name == 'push' || inputs.upload
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

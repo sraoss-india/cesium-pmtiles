@@ -1,0 +1,101 @@
+{
+  "name": "@sraoss-india/cesium-pmtiles",
+  "version": "0.1.0",
+  "description": "PMTiles for CesiumJS without a tile server: a built-in Protomaps vector basemap, raster imagery and Terrain-RGB terrain, decoded in Web Workers.",
+  "keywords": [
+    "cesium",
+    "cesiumjs",
+    "pmtiles",
+    "protomaps",
+    "basemap",
+    "vector-tiles",
+    "mvt",
+    "terrain",
+    "imagery",
+    "terrarium",
+    "terrain-rgb",
+    "web-worker",
+    "gis",
+    "3d"
+  ],
+  "license": "MIT",
+  "author": "SRA OSS India Private Limited",
+  "homepage": "https://sraoss-india.github.io/cesium-pmtiles/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sraoss-india/cesium-pmtiles.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sraoss-india/cesium-pmtiles/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./imagery": {
+      "types": "./dist/imagery.d.ts",
+      "import": "./dist/imagery.js"
+    },
+    "./terrain": {
+      "types": "./dist/terrain.d.ts",
+      "import": "./dist/terrain.js"
+    },
+    "./vector": {
+      "types": "./dist/vector.d.ts",
+      "import": "./dist/vector.js"
+    },
+    "./decode-worker.js": "./dist/decode-worker.js",
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "bench": "vitest run --config tests/bench/vitest.config.ts --root .",
+    "test:browser": "npm run build && node tests/browser/run.mjs",
+    "test:pages": "node tests/browser/pages.mjs",
+    "test:package": "node scripts/check-package.mjs",
+    "demo": "npm run build && node examples/serve.mjs",
+    "build:pages": "npm run build && node scripts/build-pages.mjs",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "cesium": ">=1.107.0"
+  },
+  "dependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
+    "pbf": "^5.2.1",
+    "pmtiles": "^4.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@napi-rs/canvas": "^1.2.1",
+    "@types/node": "^22.20.8",
+    "@vitest/coverage-v8": "^5.1.2",
+    "cesium": "^1.148.1",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
