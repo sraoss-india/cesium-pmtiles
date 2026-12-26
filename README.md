@@ -336,7 +336,8 @@ and add `header`, `ready`, `isDestroyed()` and `destroy()`. `requestImage` and
 | `requestVertexNormals`         | `false`           | Add normals, so that lighting and materials shade slopes smoothly, see [below](#shading-slopes). |
 | `minElevation`, `maxElevation` | `-12000`, `10000` | Elevations outside this range count as no-data.                                                  |
 | `noDataHeight`                 | `0`               | Height used for no-data.                                                                         |
-| `placeholderRoot`              | `true`            | Give the globe a flat level 0 tile if the archive has none.                                      |
+| `fallbackHeight`               | `noDataHeight`    | Height without data, or `(longitude, latitude) => metres`, see [below](#ellipsoidal-heights).    |
+| `placeholderRoot`              | `true`            | Give the globe a level 0 tile at `fallbackHeight` if the archive has none.                       |
 | `decodeImage`                  |                   | Replaces image decoding: `(bytes, signal) => Promise<{ data, width, height }>`.                  |
 
 `PMTilesImageryProvider` also has
@@ -359,6 +360,23 @@ containing Mount Everest (8849 m) in the Mapterhorn archive of September 2026:
 | 12         | 8645 m | 8689 m | 8727 m           | 8732 m | 8735 m |
 
 The remainder is lost in the elevation data, not in the grid.
+
+### Ellipsoidal heights
+
+In an archive of heights above the WGS 84 ellipsoid, the sea is not at 0 m but at
+the height of the geoid, about -100 m south of India and +45 m in London. Without
+data there, terrain would end in a cliff. `fallbackHeight` prevents that:
+
+```js
+const terrain = await PMTilesTerrainProvider.fromUrl(url, {
+  fallbackHeight: (longitude, latitude) => geoidHeight(longitude, latitude),
+});
+```
+
+The function is yours, for instance a lookup in a coarse EGM2008 grid. It is called
+for each pixel without data and also for the globe around a regional archive that
+lacks the level 0 tile, so it should be fast. A number works too, if the region is
+small.
 
 ### Shading slopes
 
@@ -444,11 +462,12 @@ accepts later releases of its own packages, which do not work with it. Pin
   ancestor instead. A terrain tile missing inside the
   coverage, without a fallback, rejects, which makes Cesium upsample the parent.
 - **No-data.** Transparent or partly transparent pixels, out-of-range values and
-  non-finite results of custom decoders become `noDataHeight`. The usual Mapbox
-  no-data colour (black, -10000 m) is within the default range; raise
-  `minElevation` to catch it.
+  non-finite results of custom decoders become `fallbackHeight`, as do black pixels
+  in the `"mapbox"` encoding. If yours stand for a real elevation of -10000 m, use
+  `encoding: decodeMapboxTerrainRgb`.
 - **Vertical datum.** Cesium expects heights above the ellipsoid, while most
-  elevation tiles contain heights above mean sea level. They are not converted.
+  elevation tiles contain heights above mean sea level. They are not converted. For
+  tiles that do contain ellipsoidal heights, see [above](#ellipsoidal-heights).
 - **Lossless tiles only.** JPEG terrain archives are rejected. Lossy WebP cannot
   be told apart up front and produces noise.
 - **Low-zoom sampling.** `sampleTerrain` interpolates heightmaps linearly in
@@ -534,7 +553,7 @@ package are part of the imagery: they lie on the terrain and tilt with it. It do
 not support picking features.
 
 In an app, both providers with their worker and dependencies, but without Cesium,
-add about 40 kB (minified and gzipped with esbuild). The npm package is about 80 kB packed.
+add about 40 kB (minified and gzipped with esbuild). The npm package is about 85 kB packed.
 
 Compared in December 2026 from the documentation and code of CesiumJS 1.148.1,
 `@artish-io/cesium-vector-tiles` 0.1.1 and `cesium-pmtiles` 0.6.3; corrections are

@@ -16,7 +16,7 @@ import {
   PMTilesTerrainProvider,
   type PMTilesTerrainProviderOptions,
 } from "../src/index.js";
-import { buildArchive, encodePng, type TileEntry } from "./fixtures/archive.js";
+import { buildArchive, encodePng, type TileEntry, terrariumPixel } from "./fixtures/archive.js";
 import { memoryArchive, NodeWorker, serveBytes } from "./fixtures/sources.js";
 import { pyramid, pyramidArchive, terrainTile, worldElevation } from "./fixtures/terrain.js";
 
@@ -457,6 +457,112 @@ describe("heights", () => {
     const { provider: threaded } = await open(bytes, { createWorker: () => new NodeWorker() });
     const { provider: fallback } = await open(bytes, { workerCount: 0 });
     expect(await grid(threaded, 2, 1, 1)).toEqual(await grid(fallback, 2, 1, 1));
+  });
+});
+
+describe("fallbackHeight", () => {
+  /** A smooth stand-in for the geoid. */
+  const geoid = (longitude: number, latitude: number) => longitude / 4 - latitude;
+  /** Position of a vertex in degrees. */
+  const positionOf = (index: number, level: number, x: number, y: number) => {
+    const u = (x + (index % 65) / 64) / 2 ** level;
+    const v = (y + Math.floor(index / 65) / 64) / 2 ** level;
+    const latitude = CesiumMath.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * v))));
+    return [u * 360 - 180, latitude] as const;
+  };
+  const isInside = (index: number) =>
+    index % 65 > 0 && index % 65 < 64 && index > 65 && index < 64 * 65;
+  /** Level 3 only, so that the root is a placeholder. The tile's eastern half is empty. */
+  const halfEmpty = buildArchive([
+    {
+      z: 3,
+      x: 5,
+      y: 3,
+      data: encodePng(64, 64, (column) => (column < 32 ? terrariumPixel(0) : [0, 0, 0, 0]), {
+        alpha: true,
+      }),
+    },
+  ]);
+
+  it("takes the place of transparent pixels, but not of those at 0 m", async () => {
+    const { provider } = await open(halfEmpty, { fallbackHeight: -77, noDataHeight: 5 });
+    const heights = await grid(provider, 3, 5, 3);
+    expect(new Set(heights.filter((_, i) => i % 65 < 32))).toEqual(new Set([0]));
+    expect(new Set(heights.filter((_, i) => i % 65 > 32))).toEqual(new Set([-77]));
+  });
+
+  it.each([
+    ["in workers", () => ({ createWorker: () => new NodeWorker() })],
+    ["on the calling thread", () => ({ workerCount: 0 })],
+    ["with a custom encoding", () => ({ encoding: (r: number) => (r === 128 ? 0 : 1e9) })],
+  ])("may depend on the position, decoding %s", async (_name, options) => {
+    const { provider } = await open(halfEmpty, { fallbackHeight: geoid, ...options() });
+    const heights = await grid(provider, 3, 5, 3);
+    heights.forEach((height, i) => {
+      if (i % 65 < 32) expect(height).toBe(0);
+      if (i % 65 > 32 && isInside(i)) {
+        expect(height).toBeCloseTo(geoid(...positionOf(i, 3, 5, 3)), 1);
+      }
+    });
+  });
+
+  it.each([true, false])("applies to mapbox no-data (function: %s)", async (isFunction) => {
+    const black = encodePng(8, 8, () => [0, 0, 0]);
+    const { provider } = await open(buildArchive([{ z: 0, x: 0, y: 0, data: black }]), {
+      encoding: "mapbox",
+      fallbackHeight: isFunction ? () => -77 : -77,
+    });
+    expect(new Set(await grid(provider, 0, 0, 0))).toEqual(new Set([-77]));
+  });
+
+  it("gives the placeholder root its height", async () => {
+    const root = async (options: PMTilesTerrainProviderOptions) => {
+      const { provider } = await open(halfEmpty, options);
+      const data = await provider.requestTileGeometry(0, 0, 0, globeRequest());
+      return (data as unknown as { _buffer: Float32Array })._buffer;
+    };
+    expect(new Set(await root({ fallbackHeight: -77 }))).toEqual(new Set([-77]));
+    expect(new Set(await root({ noDataHeight: -77 }))).toEqual(new Set([-77]));
+    expect(new Set(await root({ fallbackHeight: 0, noDataHeight: -77 }))).toEqual(new Set([0]));
+    (await root({ fallbackHeight: geoid })).forEach((height, i) => {
+      if (isInside(i)) expect(height).toBeCloseTo(geoid(...positionOf(i, 0, 0, 0)), 0);
+    });
+  });
+
+  it("is evaluated again for the tiles Cesium derives from the root", async () => {
+    const { provider } = await open(halfEmpty, { fallbackHeight: geoid });
+    const { tilingScheme } = provider;
+    const root = await provider.requestTileGeometry(0, 0, 0, globeRequest());
+    const parent = await root?.upsample(tilingScheme, 0, 0, 0, 1, 1, 2);
+    const child = await parent?.upsample(tilingScheme, 1, 1, 2, 90, 100, 8);
+    expect(child?.wasCreatedByUpsampling()).toBe(true);
+    const heights = (child as unknown as { _buffer: Float32Array })._buffer;
+    heights.forEach((height, i) => {
+      expect(Math.abs(height - geoid(...positionOf(i, 8, 90, 100)))).toBeLessThan(0.02);
+    });
+  });
+
+  it.each([[Number.NaN], [Number.POSITIVE_INFINITY], [-1e40], ["0"], [""], [false], [[]]])(
+    "has to be a finite number, not %o",
+    async (value) => {
+      const bad = value as number;
+      await expect(open(halfEmpty, { fallbackHeight: bad })).rejects.toThrow(RangeError);
+      const { provider } = await open(halfEmpty, { fallbackHeight: () => bad });
+      await expect(provider.requestTileGeometry(5, 3, 3)).rejects.toThrow(RangeError);
+      const root = provider.requestTileGeometry(0, 0, 0, globeRequest());
+      await expect(root).rejects.toThrow(RangeError);
+    },
+  );
+
+  it("does not make tiles without any data look wrongly encoded", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    cleanups.push(() => warn.mockRestore());
+    const data = encodePng(8, 8, () => [0, 0, 0, 0], { alpha: true });
+    const { provider } = await open(buildArchive([{ z: 0, x: 0, y: 0, data }]), {
+      fallbackHeight: geoid,
+    });
+    await grid(provider, 0, 0, 0);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

@@ -48,6 +48,28 @@ describe("elevation encodings", () => {
     }
   });
 
+  it("treats 0 m as an elevation, not as no-data", () => {
+    const guards = { noDataHeight: -77 };
+    for (const [encoding, pack] of [
+      ["terrarium", terrariumPixel],
+      ["mapbox", mapboxPixel],
+    ] as const) {
+      const pixels = rgba(pack(0), [1, 2, 3, 0]);
+      expect([...decodeElevations(pixels, encoding, guards)]).toEqual([0, -77]);
+    }
+  });
+
+  it("treats black as no-data in the mapbox encoding, and nothing close to it", () => {
+    const pixels = rgba([0, 0, 0], [0, 0, 1], [0, 1, 0]);
+    const guards = { noDataHeight: -77 };
+    const heights = [...decodeElevations(pixels, "mapbox", guards)];
+    [-77, -9999.9, -9974.4].forEach((expected, i) => {
+      expect(heights[i]).toBeCloseTo(expected, 2);
+    });
+    // The decoder itself, as a custom encoding, has no such exception.
+    expect(decodeElevations(pixels, decodeMapboxTerrainRgb, guards)[0]).toBe(-10000);
+  });
+
   it("notices when no opaque pixel is plausible", () => {
     const suspicious = (encoding: "terrarium" | "mapbox", ...pixels: Rgba[]) =>
       decodeElevationsChecked(rgba(...pixels), encoding, DEFAULT_ELEVATION_GUARDS).allOutOfRange;
@@ -59,6 +81,7 @@ describe("elevation encodings", () => {
     // One good pixel among no-data, or nothing but transparency, is normal.
     expect(suspicious("terrarium", [0, 0, 0], terrariumPixel(5))).toBe(false);
     expect(suspicious("terrarium", [0, 0, 0, 0])).toBe(false);
+    expect(suspicious("mapbox", [0, 0, 0])).toBe(false);
   });
 
   it("rejects unknown encodings, listing the accepted ones", () => {
@@ -91,6 +114,7 @@ describe("elevation encodings", () => {
 
   it("rejects guards that could leak non-finite heights", () => {
     expect(() => resolveElevationGuards({ noDataHeight: Number.NaN })).toThrow(RangeError);
+    expect(() => resolveElevationGuards({ noDataHeight: "0" as never })).toThrow(RangeError);
     // Finite as a double, but Infinity once stored in a Float32Array.
     for (const name of ["noDataHeight", "minElevation", "maxElevation"] as const) {
       for (const value of [1e40, -1e40]) {

@@ -9,6 +9,7 @@ export {
   type ElevationEncoding,
   type ElevationGuards,
 } from "./encoding.js";
+export type { FallbackHeight } from "./height-grid.js";
 export { PMTilesTerrainProvider, type PMTilesTerrainProviderOptions } from "./terrain-provider.js";
 export type { WorkerLike, WorkerPoolOptions } from "./worker-pool.js";
 export type { RgbaImage } from "./worker-protocol.js";

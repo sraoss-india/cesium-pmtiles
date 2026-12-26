@@ -13,7 +13,7 @@ export interface HeightRaster {
   heights: Float32Array<ArrayBuffer>;
   width: number;
   height: number;
-  /** Every opaque pixel was rejected as out of range, which suggests a wrong encoding. */
+  /** All data was rejected as out of range, which suggests a wrong encoding. */
   allOutOfRange?: boolean;
 }
 

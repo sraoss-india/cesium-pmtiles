@@ -16,6 +16,7 @@ import {
   openArchive,
 } from "./archive.js";
 import {
+  assertFiniteHeight,
   decodeElevationsChecked,
   type ElevationEncoding,
   type ElevationGuards,
@@ -25,6 +26,8 @@ import {
 import { destroyedError } from "./errors.js";
 import {
   CENTER_INDEX,
+  type FallbackHeight,
+  fillVoids,
   type Neighborhood,
   neighborhoodOf,
   overzoomHeights,
@@ -43,6 +46,13 @@ export interface PMTilesTerrainProviderOptions extends Partial<ElevationGuards>,
    * it, and a mismatch gives a flat globe. Defaults to `"terrarium"`.
    */
   encoding?: ElevationEncoding;
+  /**
+   * Height in metres where there is no data: for no-data pixels, the placeholder root
+   * tile and, if there is one, everything around the archive. A function receives longitude and latitude in degrees and runs on the
+   * calling thread. For archives of ellipsoidal heights, return the height of the
+   * geoid, so that the sea has no cliffs. Defaults to `noDataHeight`.
+   */
+  fallbackHeight?: FallbackHeight;
   /** Vertices along each side of a terrain tile. Defaults to 65. */
   gridSize?: number;
   /**
@@ -64,7 +74,7 @@ export interface PMTilesTerrainProviderOptions extends Partial<ElevationGuards>,
   fallbackToParent?: boolean;
   /**
    * Cesium cannot draw anything unless the level 0 tile loads. When the archive
-   * lacks it, serve a flat one to the globe. Defaults to `true`.
+   * lacks it, serve one at `fallbackHeight` to the globe. Defaults to `true`.
    */
   placeholderRoot?: boolean;
   /** Decoded tiles kept in memory: 256 KB each at 256x256 pixels. Defaults to 256. */
@@ -103,6 +113,7 @@ export class PMTilesTerrainProvider implements TerrainProvider {
   readonly #stitchEdges: boolean;
   readonly #fallbackToParent: boolean;
   readonly #placeholderRoot: boolean;
+  readonly #fallbackHeight: FallbackHeight;
   readonly #levelZeroError: number;
   readonly #pool: WorkerPool;
   readonly #tiles: TileStore<HeightRaster>;
@@ -145,6 +156,13 @@ export class PMTilesTerrainProvider implements TerrainProvider {
     const encoding = options.encoding ?? "terrarium";
     resolveElevationDecoder(encoding);
     const guards = resolveElevationGuards(options);
+    const fallbackHeight = options.fallbackHeight ?? guards.noDataHeight;
+    if (typeof fallbackHeight === "function") {
+      guards.noDataHeight = Number.NaN;
+    } else {
+      assertFiniteHeight("fallbackHeight", fallbackHeight);
+      guards.noDataHeight = fallbackHeight;
+    }
 
     this.#archive = archive;
     this.header = header;
@@ -153,6 +171,7 @@ export class PMTilesTerrainProvider implements TerrainProvider {
     this.#stitchEdges = options.stitchEdges ?? false;
     this.#fallbackToParent = options.fallbackToParent ?? true;
     this.#placeholderRoot = options.placeholderRoot ?? true;
+    this.#fallbackHeight = fallbackHeight;
     this.#levelZeroError = TerrainProvider.getEstimatedLevelZeroGeometricErrorForAHeightmap(
       this.tilingScheme.ellipsoid,
       gridSize,
@@ -184,6 +203,9 @@ export class PMTilesTerrainProvider implements TerrainProvider {
         const raster = await this.#decode(bytes, encoding, options.decodeImage, guards, signal);
         if (raster.allOutOfRange) {
           this.#warnAboutEncoding(tile);
+        }
+        if (typeof fallbackHeight === "function") {
+          fillVoids(raster, tile, fallbackHeight);
         }
         return raster;
       },
@@ -250,21 +272,22 @@ export class PMTilesTerrainProvider implements TerrainProvider {
     const needsRoot = level === 0 && request !== undefined && this.#placeholderRoot;
     if (!covered || (beyondMaxZoom && !this.#fallbackToParent)) {
       // Only the globe passes a request. Sampling must not see made-up heights.
-      const flat = needsRoot ? this.#flatTile() : undefined;
-      return Promise.resolve(flat as unknown as TerrainData).then((data) => {
+      return Promise.resolve().then(() => {
         if (this.#destroyed) {
           throw destroyedError("terrain provider");
         }
-        return data;
+        return (needsRoot
+          ? this.#placeholderTile({ x, y, level })
+          : undefined) as unknown as TerrainData;
       });
     }
     return this.#gate.run(request, signal, async (aborted) => {
       const neighborhood = await this.#loadNeighborhood({ x, y, level }, aborted);
       if (neighborhood[CENTER_INDEX]) {
-        return this.#terrainData(neighborhood, x, y, level);
+        return this.#terrainData(neighborhood, { x, y, level });
       }
       if (needsRoot) {
-        return this.#flatTile();
+        return this.#placeholderTile({ x, y, level });
       }
       throw new Error(`Terrain tile ${level}/${x}/${y} is not in the archive`);
     }) as Promise<TerrainData> | undefined;
@@ -342,27 +365,48 @@ export class PMTilesTerrainProvider implements TerrainProvider {
     );
   }
 
-  #terrainData(neighborhood: Neighborhood, x: number, y: number, level: number): TerrainData {
+  #terrainData(
+    neighborhood: Neighborhood,
+    tile: TileCoordinates,
+    createdByUpsampling = false,
+  ): TerrainData {
+    const { x, y, level } = tile;
     const { coverage } = this.#archive;
     const child = (dx: number, dy: number) =>
       coverage.contains(x * 2 + dx, y * 2 + dy, level + 1) ? 1 : 0;
     // South-west, south-east, north-west, north-east.
     const childTileMask =
       child(0, 1) | (child(1, 1) << 1) | (child(0, 0) << 2) | (child(1, 0) << 3);
+    const options = { childTileMask, createdByUpsampling };
     const { gridSize } = this;
     if (this.hasVertexNormals) {
       const skirtHeight = this.getLevelSkirtHeight(level);
-      const tile = { x, y, level };
-      return createSmoothMesh(neighborhood, gridSize, this.tilingScheme, tile, skirtHeight, {
-        childTileMask,
-      });
+      return createSmoothMesh(
+        neighborhood,
+        gridSize,
+        this.tilingScheme,
+        tile,
+        skirtHeight,
+        options,
+      );
     }
     const buffer = sampleHeightGrid(neighborhood, gridSize);
-    return new HeightmapTerrainData({ buffer, width: gridSize, height: gridSize, childTileMask });
+    return new HeightmapTerrainData({ buffer, width: gridSize, height: gridSize, ...options });
   }
 
-  #flatTile(): TerrainData {
-    const raster = { heights: new Float32Array(1), width: 1, height: 1 };
-    return this.#terrainData(neighborhoodOf(raster), 0, 0, 0);
+  /** The root tile, or a descendant that Cesium derives from it outside the coverage. */
+  #placeholderTile(tile: TileCoordinates): TerrainData {
+    const size = this.gridSize - 1;
+    const raster = {
+      heights: new Float32Array(size * size).fill(Number.NaN),
+      width: size,
+      height: size,
+    };
+    fillVoids(raster, tile, this.#fallbackHeight);
+    const data = this.#terrainData(neighborhoodOf(raster), tile, tile.level > 0);
+    // Cesium would interpolate between vertices that are hundreds of kilometres apart.
+    data.upsample = async (_scheme, _x, _y, _level, x, y, level) =>
+      this.#placeholderTile({ x, y, level });
+    return data;
   }
 }
