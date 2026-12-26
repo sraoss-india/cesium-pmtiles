@@ -3,6 +3,14 @@
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0,
 minor versions may contain breaking changes.
 
+## 0.1.2 (2026-12-26)
+
+- `vectorLayers` option of `PMTilesImageryProvider` and `renderVectorTile`: hides
+  parts of the built-in style, such as buildings or road labels.
+- `withVectorLayers` and a third parameter of `withVectorTheme` change them without
+  fetching vector data again.
+- `afterRender` option of `renderVectorTile` to draw your own features on top.
+
 ## 0.1.1
 
 No changes to the API.

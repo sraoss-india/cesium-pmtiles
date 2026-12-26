@@ -1,4 +1,4 @@
-import { VectorTile, type VectorTileFeature } from "@mapbox/vector-tile";
+import { VectorTile, type VectorTileFeature, type VectorTileLayer } from "@mapbox/vector-tile";
 import { Canvas, createCanvas, Path2D as NodePath2D, type SKRSContext2D } from "@napi-rs/canvas";
 import { PbfReader } from "pbf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +10,10 @@ import {
   type PMTilesImageryProviderOptions,
   renderVectorTile,
   resolveVectorTheme,
+  type VectorLayerVisibility,
   type VectorRenderOptions,
   type VectorTheme,
+  type VectorTileOverlayContext,
 } from "../src/index.js";
 import {
   classifyBoundary,
@@ -249,6 +251,126 @@ describe("built-in vector style", () => {
   it("rejects corrupt tiles and draws empty ones as background", () => {
     expect(() => draw(Uint8Array.of(0x1a, 0xff, 0xff, 0x03, 0x78))).toThrow();
     expect(draw(new Uint8Array()).at(2000, 2000)).toBe(LIGHT_THEME.background);
+  });
+});
+
+describe("vectorLayers", () => {
+  const across = (y: number): [number, number][] => [
+    [-100, y],
+    [4196, y],
+  ];
+  const district = encodeMvt({
+    earth: [rectangle(-100, -100, 4196, 4196)],
+    landuse: [
+      rectangle(100, 2600, 1000, 3200, { kind: "residential" }),
+      rectangle(1200, 2600, 2000, 3200, { kind: "park" }),
+    ],
+    water: [
+      rectangle(400, 100, 3600, 500, { kind: "lake" }),
+      point(2048, 300, { kind: "lake", name: "Long Lake" }),
+    ],
+    buildings: [rectangle(300, 2700, 700, 3000)],
+    roads: [
+      line(across(1000), { kind: "highway", kind_detail: "motorway", shield_text: "A1" }),
+      line(across(2200), { kind: "minor_road", name: "Mill Lane" }),
+      line(across(1600), { kind: "rail" }),
+    ],
+    places: [point(3000, 2900, { kind: "locality", kind_detail: "town", name: "Millbrook" })],
+    pois: [point(2048, 1600, { kind: "station", name: "Eastgate" })],
+  });
+  const { earth, background } = LIGHT_THEME;
+  const shapes = [
+    { layer: "earth", at: [100, 3800], on: earth, off: background },
+    { layer: "water", at: [500, 300], on: LIGHT_THEME.water, off: earth },
+    { layer: "landuse", at: [900, 2900], on: LIGHT_THEME.residential, off: earth },
+    { layer: "parks", at: [1600, 2900], on: LIGHT_THEME.park, off: earth },
+    { layer: "buildings", at: [500, 2850], on: LIGHT_THEME.building, off: LIGHT_THEME.residential },
+    { layer: "roads", at: [200, 1000], on: LIGHT_THEME.motorway, off: earth },
+    { layer: "railways", at: [64, 1600], on: LIGHT_THEME.railway, off: earth },
+  ] as const;
+
+  it.each(shapes)("$layer: false hides nothing else", ({ layer }) => {
+    const { at } = draw(district, { vectorLayers: { [layer]: false, labels: false } });
+    for (const shape of shapes) {
+      const [x, y] = shape.at;
+      expect(at(x, y), shape.layer).toBe(shape.layer === layer ? shape.off : shape.on);
+    }
+  });
+
+  it.each<[Partial<VectorLayerVisibility>, string[]]>([
+    [{}, ["A1", "Eastgate", "Long Lake", "Mill Lane", "Millbrook"]],
+    [{ placeLabels: false }, ["A1", "Long Lake", "Mill Lane"]],
+    [{ roadLabels: false }, ["Eastgate", "Long Lake", "Millbrook"]],
+    [{ waterLabels: false }, ["A1", "Eastgate", "Mill Lane", "Millbrook"]],
+    [{ labels: false, placeLabels: true, roadLabels: true, waterLabels: true }, []],
+    [{ roads: false, water: false }, ["A1", "Eastgate", "Long Lake", "Mill Lane", "Millbrook"]],
+  ])("%j leaves the labels %j", (vectorLayers, expected) => {
+    const { texts } = draw(district, { vectorLayers });
+    expect(texts.map(({ text }) => text).sort()).toEqual(expected);
+  });
+
+  it("changes nothing by default", () => {
+    expect(draw(district, { vectorLayers: { labels: true } }).data).toEqual(draw(district).data);
+  });
+
+  it("rejects unknown layers and values that are not booleans", () => {
+    const drawWith = (vectorLayers: object) => () => draw(district, { vectorLayers });
+    expect(drawWith({ building: false })).toThrow('Unknown vector layer "building"');
+    expect(drawWith({ roads: "no" })).toThrow('Invalid value for vector layer "roads": no');
+    expect(drawWith({ roads: undefined })).not.toThrow();
+  });
+});
+
+describe("afterRender", () => {
+  const drawStations = (context: Context2D, { tile, project }: VectorTileOverlayContext) => {
+    const { pois } = tile.layers;
+    context.fillStyle = "#ff0000";
+    for (let i = 0; i < (pois?.length ?? 0); i++) {
+      for (const [vertex] of project((pois as VectorTileLayer).feature(i))) {
+        if (vertex) context.fillRect(vertex.x - 4, vertex.y - 4, 8, 8);
+      }
+    }
+  };
+
+  it("draws features of the tile on top of the map", () => {
+    const { at } = draw(townTile(4), { afterRender: drawStations });
+    expect(at(2048, 1600)).toBe("#ff0000");
+    expect(at(2048 - 80, 1600)).not.toBe("#ff0000");
+    expect(at(500, 300)).toBe(LIGHT_THEME.water);
+  });
+
+  it("projects features of an ancestor into the drawn tile", () => {
+    const offset = { levels: 1, x: 0, y: 0 };
+    const town = encodeMvt({ pois: [point(1024, 512)] });
+    const { at } = draw(town, { level: 16, offset, afterRender: drawStations });
+    expect(at(2048, 1024)).toBe("#ff0000");
+  });
+
+  it("isolates the canvas state in both directions, even if the callback throws", () => {
+    const context = createCanvas(512, 512).getContext("2d");
+    context.textAlign = "right";
+    const settings = { theme: LIGHT_THEME, level: 15, tileSize: 256, pixelRatio: 2 };
+    const render = (afterRender: VectorRenderOptions["afterRender"]) =>
+      renderVectorTile(context as unknown as Context2D, townTile(4), { ...settings, afterRender });
+    const misbehave = vi.fn((own: Context2D) => {
+      expect([own.getTransform().a, own.textAlign]).toEqual([2, "right"]);
+      own.translate(50, 50);
+      own.globalAlpha = 0.5;
+    });
+    const expectUntouched = () => {
+      const { a, e } = context.getTransform();
+      expect([a, e, context.globalAlpha]).toEqual([1, 0, 1]);
+    };
+    render(misbehave);
+    expectUntouched();
+    expect(() =>
+      render((own) => {
+        misbehave(own);
+        throw new Error("overlay failure");
+      }),
+    ).toThrow("overlay failure");
+    expectUntouched();
+    expect(misbehave).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -618,7 +740,10 @@ describe("PMTilesImageryProvider with a vector archive", () => {
       expect(source.reads.length - reads).toBe(1);
     });
 
-    it("keeps shared workers and data until the last provider is destroyed", async () => {
+    it.each<[string, (provider: PMTilesImageryProvider) => PMTilesImageryProvider]>([
+      ["withVectorTheme", (provider) => provider.withVectorTheme("dark")],
+      ["withVectorLayers", (provider) => provider.withVectorLayers({ water: false })],
+    ])("%s keeps workers and data until the last provider is destroyed", async (_name, restyle) => {
       const workers: NodeWorker[] = [];
       const createWorker = () => {
         const worker = new NodeWorker();
@@ -629,13 +754,13 @@ describe("PMTilesImageryProvider with a vector archive", () => {
       // The worker has no canvas here, but its answer shows that it is alive.
       await provider.requestImage(0, 0, 0)?.catch(() => {});
       const reads = source.reads.length;
-      const dark = provider.withVectorTheme("dark");
+      const restyled = restyle(provider);
       provider.destroy();
       provider.destroy();
       expect(workers.map(({ terminated }) => terminated)).toEqual([false]);
-      await dark.requestImage(0, 0, 0)?.catch(() => {});
+      await restyled.requestImage(0, 0, 0)?.catch(() => {});
       expect(source.reads.length).toBe(reads);
-      dark.destroy();
+      restyled.destroy();
       expect(workers.map(({ terminated }) => terminated)).toEqual([true]);
     });
 
@@ -659,6 +784,25 @@ describe("PMTilesImageryProvider with a vector archive", () => {
       provider.destroy();
       expect(() => provider.withVectorTheme("dark")).toThrow("destroyed");
     });
+  });
+
+  it("changes visible layers without reading the archive", async () => {
+    const { provider, source } = await open({
+      vectorTheme: "dark",
+      vectorLayers: { water: false },
+    });
+    const lake = async (restyled: PMTilesImageryProvider) => {
+      cleanups.push(() => restyled.destroy());
+      return colorAt(await load(restyled, 0, 0, 0), 250, 37);
+    };
+    expect(await lake(provider)).toBe(DARK_THEME.earth);
+    const reads = source.reads.length;
+    // The theme is kept, and layers that are not mentioned become visible again.
+    expect(await lake(provider.withVectorLayers({ roads: false }))).toBe(DARK_THEME.water);
+    expect(await lake(provider.withVectorTheme("light"))).toBe(LIGHT_THEME.earth);
+    expect(await lake(provider.withVectorTheme("light", {}, {}))).toBe(LIGHT_THEME.water);
+    expect(source.reads.length).toBe(reads);
+    expect(() => provider.withVectorLayers({ sea: false } as object)).toThrow("sea");
   });
 
   it("warns about archives with another schema, unless they have a renderer", async () => {

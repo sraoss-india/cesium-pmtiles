@@ -21,6 +21,7 @@ import { toFlippedBitmap } from "./decode.js";
 import { destroyedError } from "./errors.js";
 import { RequestGate } from "./request-gate.js";
 import { type AncestorOffset, type TileCoordinates, TileStore } from "./tile-store.js";
+import { resolveVectorLayers, type VectorLayerVisibility } from "./vector/layers.js";
 import { REQUIRED_LAYERS } from "./vector/schema.js";
 import { resolveVectorTheme, type VectorTheme, type VectorThemeName } from "./vector/theme.js";
 import {
@@ -62,6 +63,8 @@ export interface PMTilesImageryProviderOptions extends WorkerPoolOptions {
   vectorTheme?: VectorThemeName;
   /** Colours and font that replace those of `vectorTheme`. */
   vectorThemeOverrides?: Partial<VectorTheme>;
+  /** Parts of the built-in vector style to leave out, such as `{ buildings: false }`. */
+  vectorLayers?: Partial<VectorLayerVisibility>;
   /**
    * Image pixels per nominal pixel of the built-in vector style. Defaults to 2,
    * which makes 512x512 images of 256 pixel tiles.
@@ -83,7 +86,7 @@ export interface PMTilesImageryProviderOptions extends WorkerPoolOptions {
   maxCacheEntries?: number;
   /**
    * Bytes of undrawn vector data kept in memory for the built-in vector style,
-   * which `withVectorTheme` and overzoom reuse. Defaults to 64 MB.
+   * which `withVectorTheme`, `withVectorLayers` and overzoom reuse. Defaults to 64 MB.
    */
   maxVectorDataBytes?: number;
   /** Images Cesium may load at once before it is asked to wait. Defaults to 32. */
@@ -95,7 +98,7 @@ export interface PMTilesImageryProviderOptions extends WorkerPoolOptions {
 /** Browsers limit canvas sizes, and Cesium the size of textures. */
 const MAX_IMAGE_SIZE = 4096;
 
-/** What providers created by `withVectorTheme` have in common. The last one destroyed frees it. */
+/** What providers for the same archive have in common. The last one destroyed frees it. */
 interface SharedResources {
   pool: WorkerPool;
   /** Set if the built-in vector style is used. */
@@ -229,20 +232,28 @@ export class PMTilesImageryProvider implements ImageryProvider {
    * Cesium has no way to refresh a layer; add one with the new provider and
    * remove the old one. Both providers have to be destroyed, in any order.
    * `overrides` replace the current `vectorThemeOverrides` altogether, so pass
-   * again those to keep, such as `fontFamily`. All other options are kept.
+   * again those to keep, such as `fontFamily`. All other options are kept,
+   * including the visible layers unless `layers` replaces them.
    */
   withVectorTheme(
     vectorTheme: VectorThemeName,
     overrides: Partial<VectorTheme> = {},
+    layers: Partial<VectorLayerVisibility> = this.#options.vectorLayers ?? {},
   ): PMTilesImageryProvider {
-    if (this.#destroyed) {
-      throw destroyedError("imagery provider");
-    }
-    if (!this.#shared.vectorData) {
-      throw new Error("withVectorTheme needs an archive drawn with the built-in vector style");
-    }
-    const options = { ...this.#options, vectorTheme, vectorThemeOverrides: overrides };
-    return new PMTilesImageryProvider(this.#archive, options, this.#shared);
+    return this.#restyle({
+      vectorTheme,
+      vectorThemeOverrides: overrides,
+      vectorLayers: layers,
+    });
+  }
+
+  /**
+   * Creates a provider for the same archive with other visible layers, in the
+   * same way as `withVectorTheme`. `layers` replace the current `vectorLayers`
+   * altogether: those not mentioned are visible.
+   */
+  withVectorLayers(layers: Partial<VectorLayerVisibility>): PMTilesImageryProvider {
+    return this.#restyle({ vectorLayers: layers });
   }
 
   // Cesium accepts `undefined` for the next three but its typings do not say so.
@@ -321,6 +332,17 @@ export class PMTilesImageryProvider implements ImageryProvider {
     }
   }
 
+  #restyle(changes: PMTilesImageryProviderOptions): PMTilesImageryProvider {
+    if (this.#destroyed) {
+      throw destroyedError("imagery provider");
+    }
+    if (!this.#shared.vectorData) {
+      throw new Error("Only archives drawn with the built-in vector style can be restyled");
+    }
+    const options = { ...this.#options, ...changes };
+    return new PMTilesImageryProvider(this.#archive, options, this.#shared);
+  }
+
   #createVectorRenderer(
     tileSize: number,
     options: PMTilesImageryProviderOptions,
@@ -333,12 +355,13 @@ export class PMTilesImageryProvider implements ImageryProvider {
       );
     }
     const theme = resolveVectorTheme(options.vectorTheme, options.vectorThemeOverrides);
+    const vectorLayers = resolveVectorLayers(options.vectorLayers);
     const { language } = options;
     return (bytes, { level }, offset, signal) =>
       this.#shared.pool.run(
         "vector",
         bytes,
-        { theme, level, tileSize, pixelRatio, language, offset },
+        { theme, level, tileSize, pixelRatio, language, offset, vectorLayers },
         signal,
       );
   }

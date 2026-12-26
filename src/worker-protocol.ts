@@ -29,7 +29,7 @@ export interface DecodeJobs {
   /** Decode an image to a vertically flipped `ImageBitmap`, as WebGL expects. */
   bitmap: { input: undefined; output: ImageBitmap };
   /** Draw a vector tile with the built-in style, also as a flipped `ImageBitmap`. */
-  vector: { input: VectorRenderOptions; output: ImageBitmap };
+  vector: { input: Omit<VectorRenderOptions, "afterRender">; output: ImageBitmap };
 }
 
 export type DecodeKind = keyof DecodeJobs;

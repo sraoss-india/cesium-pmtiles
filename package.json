@@ -1,6 +1,6 @@
 {
   "name": "@sraoss-india/cesium-pmtiles",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "PMTiles for CesiumJS without a tile server: a built-in Protomaps vector basemap, raster imagery and Terrain-RGB terrain, decoded in Web Workers.",
   "keywords": [
     "cesium",
