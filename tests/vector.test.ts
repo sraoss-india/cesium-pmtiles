@@ -133,6 +133,17 @@ describe("built-in vector style", () => {
     }
   });
 
+  it("closes every ring on a path of its own", () => {
+    // Closing the rings of a long path one after the other is slow in Chromium.
+    const forest = { kind: "forest" };
+    const landuse = [0, 1000, 2000].map((x) => rectangle(x, 0, x + 500, 500, forest));
+    const closePath = vi.spyOn(NodePath2D.prototype, "closePath");
+    const { at } = draw(encodeMvt({ landuse }));
+    expect([200, 1200, 2200].map((x) => at(x, 200))).toEqual(Array(3).fill(LIGHT_THEME.forest));
+    expect(closePath).toHaveBeenCalledTimes(3);
+    expect(new Set(closePath.mock.contexts).size).toBe(3);
+  });
+
   it("applies theme overrides", () => {
     const theme = resolveVectorTheme("dark", { water: "#123456" });
     expect(draw(townTile(4), { theme }).at(500, 300)).toBe("#123456");

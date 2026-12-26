@@ -1,4 +1,5 @@
-import type { AncestorOffset } from "./tile-store.js";
+import { assertFiniteHeight } from "./encoding.js";
+import type { AncestorOffset, TileCoordinates } from "./tile-store.js";
 import type { HeightRaster } from "./worker-protocol.js";
 
 /**
@@ -13,6 +14,30 @@ export const CENTER_INDEX = 4;
 /** A tile without neighbours. */
 export function neighborhoodOf(raster: HeightRaster): Neighborhood {
   return Array.from({ length: 9 }, (_, i) => (i === CENTER_INDEX ? raster : undefined));
+}
+
+/** One height for all places, or a function of the position in degrees. */
+export type FallbackHeight = number | ((longitude: number, latitude: number) => number);
+
+/** Replaces the `NaN`s of a raster by the fallback height at the centres of these pixels. */
+export function fillVoids(
+  { heights, width, height }: HeightRaster,
+  { x, y, level }: TileCoordinates,
+  fallback: FallbackHeight,
+): void {
+  const count = 2 ** level;
+  for (let row = 0, i = 0; row < height; row++) {
+    const mercatorAngle = Math.PI * (1 - (2 * (y + (row + 0.5) / height)) / count);
+    const latitude = (Math.atan(Math.sinh(mercatorAngle)) * 180) / Math.PI;
+    for (let column = 0; column < width; column++, i++) {
+      if (Number.isNaN(heights[i])) {
+        const longitude = ((x + (column + 0.5) / width) / count) * 360 - 180;
+        const value = typeof fallback === "function" ? fallback(longitude, latitude) : fallback;
+        assertFiniteHeight("fallbackHeight", value);
+        heights[i] = value;
+      }
+    }
+  }
 }
 
 interface Axis {

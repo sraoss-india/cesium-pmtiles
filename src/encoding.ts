@@ -57,6 +57,14 @@ export function resolveElevationDecoder(encoding: ElevationEncoding): ElevationD
   return BUILT_IN_DECODERS[encoding];
 }
 
+/** Heights are stored as 32-bit floats, where larger numbers become Infinity. */
+export function assertFiniteHeight(name: string, height: number): void {
+  // Math.fround would turn "" or false into 0.
+  if (typeof height !== "number" || !Number.isFinite(Math.fround(height))) {
+    throw new RangeError(`${name} must be a finite 32-bit floating point number`);
+  }
+}
+
 /** Fills in defaults and rejects guards that could let non-finite heights through. */
 export function resolveElevationGuards(options: Partial<ElevationGuards> = {}): ElevationGuards {
   const guards: ElevationGuards = {
@@ -65,10 +73,7 @@ export function resolveElevationGuards(options: Partial<ElevationGuards> = {}): 
     noDataHeight: options.noDataHeight ?? DEFAULT_ELEVATION_GUARDS.noDataHeight,
   };
   for (const [name, value] of Object.entries(guards)) {
-    // Heights are stored as 32-bit floats, where larger numbers become Infinity.
-    if (!Number.isFinite(Math.fround(value))) {
-      throw new RangeError(`${name} must be a finite 32-bit floating point number`);
-    }
+    assertFiniteHeight(name, value);
   }
   if (guards.minElevation >= guards.maxElevation) {
     throw new RangeError("minElevation must be less than maxElevation");
@@ -81,7 +86,9 @@ export function resolveElevationGuards(options: Partial<ElevationGuards> = {}): 
  * `Infinity`.
  *
  * Pixels that are not fully opaque are no-data: canvas storage is
- * premultiplied, so their colour channels cannot be recovered exactly.
+ * premultiplied, so their colour channels cannot be recovered exactly. Black is
+ * no-data in the `"mapbox"` encoding, where it stands for exactly -10000 m; pass
+ * `decodeMapboxTerrainRgb` itself as the encoding to keep it.
  */
 export function decodeElevations(
   rgba: Uint8Array | Uint8ClampedArray,
@@ -93,11 +100,14 @@ export function decodeElevations(
 
 export interface CheckedElevations {
   heights: Float32Array<ArrayBuffer>;
-  /** Not one opaque pixel had a plausible elevation, which suggests the wrong encoding. */
+  /** There is data, but not one plausible elevation, which suggests the wrong encoding. */
   allOutOfRange: boolean;
 }
 
-/** {@link decodeElevations}, plus a check for a mismatched encoding. */
+/**
+ * {@link decodeElevations}, plus a check for a mismatched encoding. The guards are
+ * not validated: a `noDataHeight` of `NaN` marks the pixels to fill in later.
+ */
 export function decodeElevationsChecked(
   rgba: Uint8Array | Uint8ClampedArray,
   encoding: ElevationEncoding,
@@ -106,13 +116,17 @@ export function decodeElevationsChecked(
   const count = rgba.length >> 2;
   const heights = new Float32Array(count);
   const decode = resolveElevationDecoder(encoding);
+  const blackIsNoData = encoding === "mapbox";
   let opaque = 0;
   let valid = 0;
   for (let i = 0, p = 0; i < count; i++, p += 4) {
     let height = noDataHeight;
-    if (rgba[p + 3] === 255) {
+    const r = rgba[p] as number;
+    const g = rgba[p + 1] as number;
+    const b = rgba[p + 2] as number;
+    if (rgba[p + 3] === 255 && !(blackIsNoData && r === 0 && g === 0 && b === 0)) {
       opaque++;
-      const h = decode(rgba[p] as number, rgba[p + 1] as number, rgba[p + 2] as number);
+      const h = decode(r, g, b);
       // NaN fails both comparisons, so it is replaced as well.
       if (h >= minElevation && h <= maxElevation) {
         valid++;

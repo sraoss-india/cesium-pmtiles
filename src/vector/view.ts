@@ -62,19 +62,22 @@ export function tracePath(path: Path2D, feature: VectorTileFeature, view: TileVi
     if (!first || misses(vertices, view.size)) {
       continue;
     }
-    path.moveTo(first.x, first.y);
+    // closePath copies the whole path in Chromium, so each ring is closed on its own.
+    const part = closed ? new Path2D() : path;
+    part.moveTo(first.x, first.y);
     let previous = first;
     const last = vertices.length - 1;
     for (let i = 1; i <= last; i++) {
       const vertex = vertices[i] as Vertex;
       const step = Math.abs(vertex.x - previous.x) + Math.abs(vertex.y - previous.y);
       if (step >= minStep || i === last) {
-        path.lineTo(vertex.x, vertex.y);
+        part.lineTo(vertex.x, vertex.y);
         previous = vertex;
       }
     }
     if (closed) {
-      path.closePath();
+      part.closePath();
+      path.addPath(part);
     }
   }
 }

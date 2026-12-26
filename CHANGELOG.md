@@ -10,6 +10,12 @@ minor versions may contain breaking changes.
 - `withVectorLayers` and a third parameter of `withVectorTheme` change them without
   fetching vector data again.
 - `afterRender` option of `renderVectorTile` to draw your own features on top.
+- `fallbackHeight` option of `PMTilesTerrainProvider`: the height, or a function of
+  longitude and latitude, for no-data pixels and the area around archives that lack
+  the root tile. Archives of ellipsoidal heights need not end in a cliff there.
+- Without that option, this area is at `noDataHeight` instead of always at 0 m.
+- Black pixels are no-data in the `"mapbox"` encoding, instead of -10000 m.
+- Tiles with much land use draw several times faster in Chromium.
 
 ## 0.1.1
 

@@ -12,11 +12,11 @@ import {
   sampleTerrain,
   WebMercatorTilingScheme,
 } from "cesium";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { PMTilesTerrainProvider, type PMTilesTerrainProviderOptions } from "../src/index.js";
 import { horizonOcclusionPoint, octEncode } from "../src/smooth-mesh.js";
-import { buildArchive, type TileEntry } from "./fixtures/archive.js";
-import { memoryArchive } from "./fixtures/sources.js";
+import { buildArchive, encodePng, type TileEntry } from "./fixtures/archive.js";
+import { memoryArchive, NodeWorker } from "./fixtures/sources.js";
 import { type ElevationField, pyramid, terrainTile } from "./fixtures/terrain.js";
 
 const LEVEL = 10;
@@ -176,6 +176,81 @@ it("matches normals and heights across tiles with stitchEdges", async () => {
     expect(degreesBetween(a.normals[east] as never, b.normals[west] as never)).toBeLessThan(0.01);
     expect(a.vertices[east]?.height).toBeCloseTo(b.vertices[west]?.height as number, 0);
   }
+});
+
+it("keeps ellipsoidal heights below zero, across tiles and into areas without data", async () => {
+  // From Hyderabad's height to London's within two tiles.
+  const [low, high] = [-77.51, 45.55];
+  const field: ElevationField = (u) => {
+    const t = CesiumMath.clamp((u * 2 ** LEVEL - X) / 2, 0, 1);
+    return low + (high - low) * t * t * (3 - 2 * t);
+  };
+  // The tile in the east exists, but is transparent.
+  const tiles = block(field).filter(({ x, y }) => !(x === X + 1 && y === Y));
+  const data = encodePng(256, 256, () => [0, 0, 0, 0], { alpha: true });
+  tiles.push({ z: LEVEL, x: X + 1, y: Y, data });
+  const warn = vi.spyOn(console, "warn");
+  const provider = await open(tiles, {
+    stitchEdges: true,
+    fallbackHeight: (longitude) => field(longitude / 360 + 0.5, 0),
+  });
+  const [west, east] = [await mesh(provider), await mesh(provider, X + 1)];
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
+  expect(west.raw._minimumHeight).toBeCloseTo(low, 1);
+  expect(east.raw._maximumHeight).toBeCloseTo(high, 1);
+  for (const { vertices, normals } of [west, east]) {
+    for (const [i, vertex] of vertices.entries()) {
+      const u = vertex.longitude / CesiumMath.TWO_PI + 0.5;
+      expect(Math.abs(vertex.height - field(u, 0))).toBeLessThan(0.05);
+      expect(degreesBetween(normals[i] as never, trueNormal(field, vertex))).toBeLessThan(1);
+    }
+  }
+  for (let row = 0; row < 65; row++) {
+    const [a, b] = [row * 65 + 64, row * 65];
+    expect(degreesBetween(west.normals[a] as never, east.normals[b] as never)).toBeLessThan(0.01);
+    const step = (west.vertices[a]?.height ?? 0) - (east.vertices[b]?.height ?? 0);
+    expect(Math.abs(step)).toBeLessThan(0.01);
+  }
+});
+
+it("gives workers no function, and gets the same heights and normals from them", async () => {
+  const holes = encodePng(64, 64, (x, y) => ((x * y) % 7 < 3 ? [0, 0, 0] : [1, 134 + (x % 3), y]));
+  const tiles = block(hills).map((tile) => ({ ...tile, data: holes }));
+  const options = {
+    encoding: "mapbox",
+    stitchEdges: true,
+    fallbackHeight: (longitude: number, latitude: number) => longitude - 5 * latitude,
+  } as const;
+  const jobs: unknown[] = [];
+  const createWorker = () => {
+    const worker = new NodeWorker();
+    const post = worker.postMessage.bind(worker);
+    worker.postMessage = (message) => {
+      jobs.push(structuredClone(message));
+      post(message);
+    };
+    return worker;
+  };
+  const threaded = await open(tiles, { ...options, createWorker, workerCount: 2 });
+  const local = await open(tiles, { ...options, workerCount: 0 });
+  const [a, b] = [await mesh(threaded), await mesh(local)];
+  threaded.destroy();
+  expect(jobs).toHaveLength(9);
+  expect(a.raw._minimumHeight).toBeLessThan(0);
+  expect(a.raw._quantizedVertices).toEqual(b.raw._quantizedVertices);
+  expect(a.raw._encodedNormals).toEqual(b.raw._encodedNormals);
+  expect([a.raw._minimumHeight, a.raw._maximumHeight]).toEqual([
+    b.raw._minimumHeight,
+    b.raw._maximumHeight,
+  ]);
+});
+
+it("raises or lowers the placeholder root to fallbackHeight", async () => {
+  const provider = await open(block(hills), { fallbackHeight: -77.51 });
+  const { raw, vertices } = await mesh(provider, 0, 0, 0);
+  expect(raw._minimumHeight).toBeCloseTo(-77.51, 4);
+  expect(worst(vertices.map(({ height }) => Math.abs(height + 77.51)))).toBeLessThan(0.001);
 });
 
 it.each([
