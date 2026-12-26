@@ -3,10 +3,8 @@ name: Publish
 # A tag such as v0.1.0 publishes that version. Started by hand, the workflow
 # rehearses, that is, it does everything except the upload, unless told otherwise.
 #
-# npm authenticates this workflow in one of two ways:
-# - Trusted publishing, configured on npmjs.com for this repository, workflow and
-#   the environment "npm". No secret is needed. It requires an existing package.
-# - The secret NPM_TOKEN of that environment, needed for the very first release.
+# npm authenticates it by trusted publishing (OIDC), configured on npmjs.com for this
+# repository, workflow and the environment "npm". There is no token.
 on:
   push:
     tags: ["v*"]
@@ -36,13 +34,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Trusted publishing needs npm 11.5.1 or later, which comes with Node.js 24.
+      # No registry-url: it would write an .npmrc that expects a token.
       # No cache: a poisoned one could end up in the package.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Check that npm supports trusted publishing (11.5.1 or later)
+        run: |
+          npm --version
+          printf '%s\n' 11.5.1 "$(npm --version)" | sort --version-sort --check
       - name: Check that the tag matches the version
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
@@ -57,5 +58,3 @@ jobs:
       - name: Publish
         if: github.event_name == 'push' || inputs.upload
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

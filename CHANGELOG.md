@@ -3,6 +3,14 @@
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0,
 minor versions may contain breaking changes.
 
+## 0.1.1
+
+No changes to the API.
+
+- Releases are published by npm trusted publishing (OIDC), without a token.
+- The capacity of the internal `LruCache` is private.
+- The screenshots of the light theme show its darker water labels.
+
 ## 0.1.0
 
 First release.

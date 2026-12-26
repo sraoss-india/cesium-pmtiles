@@ -6,14 +6,14 @@
 export class LruCache<K, V> {
   readonly #entries = new Map<K, V>();
   readonly #weigh: (value: V) => number;
-  readonly capacity: number;
+  readonly #capacity: number;
   #weight = 0;
 
   constructor(capacity: number, weigh: (value: V) => number = () => 1) {
     if (!Number.isInteger(capacity) || capacity < 0) {
       throw new RangeError("capacity must be a non-negative integer");
     }
-    this.capacity = capacity;
+    this.#capacity = capacity;
     this.#weigh = weigh;
   }
 
@@ -39,13 +39,13 @@ export class LruCache<K, V> {
   set(key: K, value: V): void {
     this.delete(key);
     const weight = this.#weigh(value);
-    if (weight > this.capacity) {
+    if (weight > this.#capacity) {
       return;
     }
     this.#entries.set(key, value);
     this.#weight += weight;
     for (const oldest of this.#entries.keys()) {
-      if (this.#weight <= this.capacity) {
+      if (this.#weight <= this.#capacity) {
         break;
       }
       this.delete(oldest);
