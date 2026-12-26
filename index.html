@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PMTiles maps and terrain in CesiumJS – @sraoss-india/cesium-pmtiles</title>
+    <meta name="description" content="A vector basemap and terrain streamed from two static PMTiles files. No tile server, no API key." />
+    <link rel="icon" href="data:," />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://sraoss-india.github.io/cesium-pmtiles/" />
+    <meta property="og:title" content="Protomaps basemaps and terrain in CesiumJS, from PMTiles files" />
+    <meta property="og:description" content="The Himalayas in 3D from two static files. No tile server, no API key. Light and dark themes that switch without refetching." />
+    <meta property="og:image" content="https://sraoss-india.github.io/cesium-pmtiles/social.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Darjeeling and its mountain railway on a 3D map in the light theme" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Widgets/CesiumWidget/CesiumWidget.css" integrity="sha384-8Ks1t6G4x11950+T9lShhZ+d7qPxFg7sKXBwCy2LkRyHdWx4yD09qB3IiwGexpvZ" crossorigin="anonymous" />
+    <script>
+      window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/";
+      window.DEMO = {
+        "worker": "decode-worker.js",
+        "map": "data/himalayas-vector.pmtiles",
+        "terrain": "data/himalayas-terrain.pmtiles",
+        "terrainCredit": "<a href=\"https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM\" target=\"_blank\">Copernicus GLO-30</a>"
+      };
+    </script>
+    <script type="importmap">
+      {
+        "imports": {
+          "@sraoss-india/cesium-pmtiles": "./cesium-pmtiles.esm.js",
+          "cesium": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/index.js"
+        },
+        "integrity": {
+          "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/index.js": "sha384-9kqhLv98jQeLq1m/vsSVTydx48AcPh/F3NDMnfClanZSoGX6flG3GffufvoUrAAa"
+        }
+      }
+    </script>
+    <script type="module" src="demo.js"></script>
+    <style>
+      html, body, #globe { margin: 0; height: 100%; overflow: hidden; }
+      body { font: 14px/1.45 system-ui, sans-serif; color: #eceff4; background: #0c0e12; }
+      #overlay {
+        position: absolute; inset: 12px auto 44px 12px; width: min(272px, calc(100% - 24px));
+        display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none;
+      }
+      #overlay > * { pointer-events: auto; }
+      #panel, #status, #toggle { background: rgb(18 21 28 / 92%); border-radius: 10px; }
+      #panel { overflow: auto; box-sizing: border-box; width: 100%; padding: 12px 16px; }
+      #status, #problem { margin: 0; padding: 8px 14px; color: #ffd9a0; overflow-wrap: anywhere; }
+      #problem { color: #fff; background: #8c2f2b; }
+      #panel[hidden], #status:empty, #problem:empty { display: none; }
+      h1 { margin: 0 0 8px; font-size: 14px; }
+      label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 7px 0; }
+      select, button, input { font: inherit; }
+      select, button, input[type="text"] {
+        color: inherit; background: #2b303b; border: 1px solid #6b7485; border-radius: 6px; padding: 3px 8px;
+      }
+      button, summary { cursor: pointer; }
+      #toggle { padding: 7px 14px; }
+      #toggle::after { content: " ▾"; }
+      #toggle[aria-expanded="true"]::after { content: " ▴"; }
+      :focus-visible { outline: 2px solid #8fb8ff; outline-offset: 2px; }
+      #presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; padding: 0; border: 0; }
+      legend { padding: 0 0 4px; }
+      details { margin: 10px 0 0; }
+      form label { display: block; }
+      form input, form select { box-sizing: border-box; width: 100%; }
+      table { width: 100%; border-collapse: collapse; margin: 6px 0 0; }
+      caption, small { text-align: left; color: #b4bac6; font-size: 12px; }
+      th { font-weight: 400; text-align: left; }
+      td, th[scope="col"] { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      a { color: #a9c7ff; }
+      /* The attribution must be legible on any map. */
+      #globe .cesium-widget-credits {
+        padding: 3px 8px; box-sizing: border-box; max-width: 100%; background: rgb(18 21 28 / 80%); font-size: 11px; text-shadow: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="globe"></div>
+    <main id="overlay">
+      <button id="toggle" type="button" aria-expanded="true" aria-controls="panel">Controls</button>
+      <p id="problem" role="alert"></p>
+      <p id="status" role="status">Loading…</p>
+      <div id="panel">
+        <h1>@sraoss-india/cesium-pmtiles</h1>
+        <fieldset id="presets"><legend>Fly to</legend></fieldset>
+        <label>Theme <select id="theme" disabled><option value="light">Light</option><option value="dark">Dark</option></select></label>
+        <label>Terrain <input id="terrain" type="checkbox" checked /></label>
+        <label>Relief shading <input id="relief" type="checkbox" checked /></label>
+        <label>stitchEdges <input id="stitchEdges" type="checkbox" checked /></label>
+        <label>gridSize <select id="gridSize"><option>17</option><option>33</option><option selected>65</option><option>129</option></select></label>
+        <label>Exaggeration <input id="exaggeration" type="range" min="1" max="5" step="0.5" value="1" /></label>
+        <details>
+          <summary>Load custom PMTiles URL</summary>
+          <form>
+            <label>Map, vector or raster <input name="pmtiles" type="text" inputmode="url" placeholder="https://…/map.pmtiles" /></label>
+            <label>Terrain <input name="terrain" type="text" inputmode="url" placeholder="https://…/terrain.pmtiles" /></label>
+            <label>Terrain encoding <select name="encoding"><option>terrarium</option><option>mapbox</option></select></label>
+            <button type="submit">Load</button>
+            <p><small>The server must support Range requests and allow this origin through CORS.</small></p>
+          </form>
+        </details>
+        <details>
+          <summary>Loading times</summary>
+          <table>
+            <caption>Per tile or request, median of the last 50</caption>
+            <thead><tr><td></td><th scope="col">Map</th><th scope="col">Terrain</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Tiles</th><td id="map-tiles">0</td><td id="terrain-tiles">0</td></tr>
+              <tr><th scope="row">Network fetch</th><td id="map-network">–</td><td id="terrain-network">–</td></tr>
+              <tr><th scope="row">…of which queued</th><td id="map-queued">–</td><td id="terrain-queued">–</td></tr>
+              <tr><th scope="row">Render / decode</th><td id="map-work">–</td><td id="terrain-work">–</td></tr>
+              <tr><th scope="row">Requests</th><td id="requests" colspan="2">0</td></tr>
+            </tbody>
+          </table>
+        </details>
+        <p><a href="https://github.com/sraoss-india/cesium-pmtiles">Source and documentation</a></p>
+        <p><small>Terrain: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018
+          provided under COPERNICUS by the European Union and ESA; all rights reserved.
+          Land cover: © ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020)
+          processed by ESA WorldCover consortium, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+          <a href="https://github.com/sraoss-india/cesium-pmtiles/tree/gh-pages/data">About the data</a></small></p>
+      </div>
+    </main>
+    <script>
+      // Runs before Cesium loads, so that a phone never shows the open panel first.
+      const toggle = document.getElementById("toggle");
+      const panel = document.getElementById("panel");
+      const show = (open) => {
+        panel.hidden = !open;
+        toggle.setAttribute("aria-expanded", String(open));
+      };
+      const narrow = matchMedia("(max-width: 639px)");
+      show(!narrow.matches);
+      narrow.addEventListener("change", () => show(!narrow.matches));
+      toggle.addEventListener("click", () => show(panel.hidden));
+    </script>
+  </body>
+</html>
