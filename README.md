@@ -207,6 +207,29 @@ providers eventually, in any order. All other options, such as `language`, stay 
 same. Up to `maxVectorDataBytes` of vector data is kept; what no longer fits is
 fetched again when needed.
 
+### Hiding layers
+
+`vectorLayers` leaves out parts of the map. Everything is visible by default:
+
+```js
+const provider = await PMTilesImageryProvider.fromUrl("/basemap.pmtiles", {
+  vectorLayers: { buildings: false, roadLabels: false },
+});
+
+// Like withVectorTheme: no requests, and both providers have to be destroyed.
+const plain = provider.withVectorLayers({ labels: false });
+const plainDark = provider.withVectorTheme("dark", {}, { labels: false });
+```
+
+- Shapes: `earth`, `water`, `landuse`, `parks`, `buildings`, `roads` (with paths
+  and ferries) and `railways`.
+- Labels: `placeLabels` (with stations and other points of interest), `roadLabels`
+  and `waterLabels`. `labels: false` hides all three. Hiding a shape does not hide its
+  labels.
+
+`withVectorLayers` replaces the previous `vectorLayers` altogether, whereas
+`withVectorTheme` keeps them unless it gets a third argument.
+
 ### Other schemas and styles
 
 For a different style or schema, such as OpenMapTiles, supply a `tileRenderer`.
@@ -226,32 +249,41 @@ const provider = await PMTilesImageryProvider.fromUrl("/parcels.pmtiles", {
 It runs on the calling thread. For heavy styles, forward the bytes to a worker of
 your own and return the resulting `ImageBitmap`.
 
-To add something to the built-in style, draw on top of `renderVectorTile`:
+### Drawing your own features
+
+To add something to the built-in style, call `renderVectorTile` in a `tileRenderer`.
+Its `afterRender` callback gets the decoded tile and draws in CSS pixels, here a
+marker on every railway station:
 
 ```js
-import { renderVectorTile, resolveVectorTheme } from "@sraoss-india/cesium-pmtiles/vector";
+import { LIGHT_THEME, renderVectorTile } from "@sraoss-india/cesium-pmtiles/vector";
 
-const theme = resolveVectorTheme("light", { water: "#9cc7dd" });
-const pixelRatio = 2;
+const afterRender = (context, { tile, project }) => {
+  const { pois } = tile.layers;
+  context.fillStyle = "#d33";
+  for (let i = 0; i < (pois?.length ?? 0); i++) {
+    const feature = pois.feature(i);
+    if (feature.properties.kind === "station") {
+      for (const [{ x, y }] of project(feature)) context.fillRect(x - 3, y - 3, 6, 6);
+    }
+  }
+};
 
 const provider = await PMTilesImageryProvider.fromUrl("/basemap.pmtiles", {
-  tileRenderer: (bytes, { level, tileWidth, tileHeight }) => {
-    const canvas = new OffscreenCanvas(tileWidth * pixelRatio, tileHeight * pixelRatio);
-    const context = canvas.getContext("2d");
-    renderVectorTile(context, bytes, {
-      theme,
-      level,
-      tileSize: tileWidth,
-      pixelRatio,
-      language: "en",
-    });
-    // Anything of your own, here the outline of the tile:
-    context.strokeStyle = "#d33";
-    context.strokeRect(0, 0, canvas.width, canvas.height);
+  tileRenderer: (bytes, { level, tileWidth: tileSize }) => {
+    const canvas = new OffscreenCanvas(tileSize * 2, tileSize * 2);
+    const options = { theme: LIGHT_THEME, level, tileSize, pixelRatio: 2, afterRender };
+    renderVectorTile(canvas.getContext("2d"), bytes, options);
     return canvas;
   },
 });
 ```
+
+Any layer and kind in the archive works, such as level crossings if yours has them.
+The provider has no `afterRender` option because functions cannot be sent to its
+workers. As with every `tileRenderer`, tiles are drawn on the calling thread, levels
+beyond the archive's last one are enlarged rather than redrawn, and `withVectorTheme`
+and `withVectorLayers` are not available.
 
 ## API
 
@@ -288,10 +320,11 @@ and add `header`, `ready`, `isDestroyed()` and `destroy()`. `requestImage` and
 | `tileRenderer`         |             | Draws tiles itself, instead of the built-in style or image decoding.          |
 | `vectorTheme`          | `"light"`   | `"light"` or `"dark"`. This and the options below are for the built-in style. |
 | `vectorThemeOverrides` |             | Colours and `fontFamily` that replace those of the theme.                     |
+| `vectorLayers`         | all `true`  | Parts of the map to show or hide, see [above](#hiding-layers).                |
 | `pixelRatio`           | `2`         | Image pixels per nominal pixel. `tileSize * pixelRatio` may be up to 4096.    |
 | `language`             | local names | Language code of labels, such as `"en"`, where the archive has translations.  |
 | `maxOverzoom`          | `4`         | Levels beyond the archive's last one that are drawn from its data.            |
-| `maxVectorDataBytes`   | 64 MB       | Vector data kept in memory for theme changes and overzoom.                    |
+| `maxVectorDataBytes`   | 64 MB       | Vector data kept in memory for theme and layer changes and overzoom.          |
 
 ### `PMTilesTerrainProvider` options
 
@@ -307,7 +340,8 @@ and add `header`, `ready`, `isDestroyed()` and `destroy()`. `requestImage` and
 | `decodeImage`                  |                   | Replaces image decoding: `(bytes, signal) => Promise<{ data, width, height }>`.                  |
 
 `PMTilesImageryProvider` also has
-[`withVectorTheme(theme, overrides?)`](#switching-the-theme).
+[`withVectorTheme(theme, overrides?, layers?)`](#switching-the-theme) and
+[`withVectorLayers(layers)`](#hiding-layers).
 `getLevelSkirtHeight(level)` returns the depth of the skirts Cesium adds. The
 decoding functions `decodeTerrarium`, `decodeMapboxTerrainRgb` and
 `decodeElevations` are exported too.

@@ -379,6 +379,34 @@ try {
       provider.destroy();
       mainThread.destroy();
     }
+
+    const vectorLayers = { water: false, labels: false };
+    const hidden = await Promise.all(
+      [{}, { workerCount: 0 }].map(async (options) => {
+        const provider = await PMTilesImageryProvider.fromUrl(url, { ...options, vectorLayers });
+        const data = pixels(await provider.requestImage(4096, 4096, 13));
+        provider.destroy();
+        return data;
+      }),
+    );
+    result.lake = color(hidden[0], 500, 300) === LIGHT_THEME.earth;
+    result.hiddenAlike = same(...hidden);
+
+    const custom = await PMTilesImageryProvider.fromUrl(url, {
+      tileRenderer: (bytes, { level, tileWidth: tileSize }) => {
+        const canvas = new OffscreenCanvas(tileSize * 2, tileSize * 2);
+        const afterRender = (context, { tile, project }) => {
+          const [[{ x, y }]] = project(tile.layers.pois.feature(0));
+          context.fillStyle = "#ff0000";
+          context.fillRect(x - 3, y - 3, 6, 6);
+        };
+        const options = { theme: LIGHT_THEME, level, tileSize, pixelRatio: 2, afterRender };
+        lib.renderVectorTile(canvas.getContext("2d"), bytes, options);
+        return canvas;
+      },
+    });
+    result.marker = color(pixels(await custom.requestImage(4096, 4096, 13)), 2048, 1600);
+    custom.destroy();
     return result;
   });
   for (const { shore, maximumLevel, ...checks } of vector.themes) {
@@ -398,6 +426,11 @@ try {
   console.log(
     "ok - vector: built-in light and dark themes in workers, on the page and on a canvas element",
   );
+
+  assert.ok(vector.lake, "workers leave out hidden layers");
+  assert.ok(vector.hiddenAlike, "hidden layers look the same in workers and on the page");
+  assert.equal(vector.marker, "#ff0000");
+  console.log("ok - vector: hidden layers in workers and on the page, afterRender");
 
   const switching = async (step) =>
     tab.evaluate(async (step) => {

@@ -13,8 +13,8 @@ interface VectorData {
 export type VectorDataStore = TileStore<VectorData>;
 
 /**
- * Keeps the data tiles are drawn from. It does not depend on the theme, so
- * providers that differ only in that can share a store.
+ * Keeps the data tiles are drawn from. It does not depend on the theme or the
+ * visible layers, so providers that differ only in those can share a store.
  */
 export function createVectorDataStore(options: {
   archive: PMTiles;

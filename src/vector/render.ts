@@ -2,6 +2,7 @@ import { VectorTile, type VectorTileFeature, type VectorTileLayer } from "@mapbo
 import { PbfReader } from "pbf";
 import type { AncestorOffset } from "../tile-store.js";
 import { type Label, LabelPlacer } from "./labels.js";
+import { resolveVectorLayers, type VectorLayerVisibility } from "./layers.js";
 import {
   type BoundaryClass,
   classifyBoundary,
@@ -52,9 +53,27 @@ import {
   WATERWAY_LABEL_ZOOM,
 } from "./styles.js";
 import type { VectorTheme } from "./theme.js";
-import { type Context2D, interpolate, projectGeometry, type TileView, tracePath } from "./view.js";
+import {
+  type Context2D,
+  interpolate,
+  projectGeometry,
+  type TileView,
+  tracePath,
+  type Vertex,
+} from "./view.js";
 
-/** Everything needed to draw a tile. Plain data, so that it can be sent to a worker. */
+/** What `afterRender` is told about the tile it draws on. */
+export interface VectorTileOverlayContext {
+  /** The decoded tile, with the features of each layer in `tile.layers`. */
+  tile: VectorTile;
+  level: number;
+  /** Width and height of the drawn tile in CSS pixels. */
+  tileSize: number;
+  /** Points, lines or rings of a feature in CSS pixels, the units `afterRender` draws in. */
+  project(feature: VectorTileFeature): Vertex[][];
+}
+
+/** Everything needed to draw a tile. */
 export interface VectorRenderOptions {
   /** Colours and font, such as `LIGHT_THEME` or the result of `resolveVectorTheme`. */
   theme: VectorTheme;
@@ -68,6 +87,13 @@ export interface VectorRenderOptions {
   language?: string | undefined;
   /** Set when the data belongs to an ancestor: which part of it to draw. */
   offset?: AncestorOffset | undefined;
+  /** Parts of the map to leave out, such as `{ buildings: false }`. */
+  vectorLayers?: Partial<VectorLayerVisibility> | undefined;
+  /**
+   * Draws on top of the finished tile, in CSS pixels. The canvas state is
+   * restored afterwards.
+   */
+  afterRender?: ((context: Context2D, overlay: VectorTileOverlayContext) => void) | undefined;
 }
 
 interface Frame {
@@ -89,24 +115,21 @@ export function renderVectorTile(
   bytes: ArrayBuffer | Uint8Array,
   options: VectorRenderOptions,
 ): void {
-  const { theme, level, tileSize, pixelRatio, language, offset } = options;
-  const { layers } = new VectorTile(
+  const { theme, level, tileSize, pixelRatio, language, offset, afterRender } = options;
+  const visible = resolveVectorLayers(options.vectorLayers);
+  const tile = new VectorTile(
     new PbfReader(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)),
   );
+  const { layers } = tile;
   const zoom = level + Math.log2(tileSize / 512);
-  const frame: Frame = {
-    context,
-    theme,
-    zoom,
-    language,
-    view: {
-      size: tileSize,
-      magnification: 2 ** (offset?.levels ?? 0),
-      offsetX: offset?.x ?? 0,
-      offsetY: offset?.y ?? 0,
-      pixelRatio,
-    },
+  const view: TileView = {
+    size: tileSize,
+    magnification: 2 ** (offset?.levels ?? 0),
+    offsetX: offset?.x ?? 0,
+    offsetY: offset?.y ?? 0,
+    pixelRatio,
   };
+  const frame: Frame = { context, theme, zoom, language, view };
 
   context.save();
   try {
@@ -116,26 +139,48 @@ export function renderVectorTile(
     context.fillStyle = theme.background;
     context.fillRect(0, 0, tileSize, tileSize);
 
-    fillLayer(frame, layers.earth, theme.earth);
-    drawLand(frame, [layers.landcover, layers.natural, layers.landuse]);
-    drawWater(frame, layers);
+    if (visible.earth) {
+      fillLayer(frame, layers.earth, theme.earth);
+    }
+    drawLand(frame, [layers.landcover, layers.natural, layers.landuse], visible);
+    if (visible.water) {
+      drawWater(frame, layers);
+    }
     const lines = collectLines([layers.roads, layers.transit]);
-    drawAeroways(frame, lines);
-    drawRoads(frame, lines, -1);
-    drawBuildings(frame, layers.buildings);
-    drawRoads(frame, lines, 0);
-    drawRoads(frame, lines, 1);
+    const visibleLines = lines.filter(({ line }) =>
+      line === "rail" || line === "railService" ? visible.railways : visible.roads,
+    );
+    drawAeroways(frame, visibleLines);
+    drawRoads(frame, visibleLines, -1);
+    if (visible.buildings) {
+      drawBuildings(frame, layers.buildings);
+    }
+    drawRoads(frame, visibleLines, 0);
+    drawRoads(frame, visibleLines, 1);
     drawBoundaries(frame, layers.boundaries);
 
-    const labels = [
-      ...placeLabels(frame, layers.places),
-      ...poiLabels(frame, layers.pois),
-      ...waterLabels(frame, layers),
-      ...roadLabels(frame, lines),
-    ];
-    new LabelPlacer(context, tileSize, theme.fontFamily, theme.labelHalo).placeAll(labels);
+    if (visible.labels) {
+      const labels = [
+        ...(visible.placeLabels ? placeLabels(frame, layers.places) : []),
+        ...(visible.placeLabels ? poiLabels(frame, layers.pois) : []),
+        ...(visible.waterLabels ? waterLabels(frame, layers) : []),
+        ...(visible.roadLabels ? roadLabels(frame, lines) : []),
+      ];
+      new LabelPlacer(context, tileSize, theme.fontFamily, theme.labelHalo).placeAll(labels);
+    }
   } finally {
     context.restore();
+  }
+
+  if (afterRender) {
+    context.save();
+    try {
+      context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      const project = (feature: VectorTileFeature) => projectGeometry(feature, view);
+      afterRender(context, { tile, level, tileSize, project });
+    } finally {
+      context.restore();
+    }
   }
 }
 
@@ -205,12 +250,16 @@ function stroke({ context }: Frame, path: Path2D, { color, width, dash, cap }: S
   context.stroke(path);
 }
 
-function drawLand(frame: Frame, layers: (VectorTileLayer | undefined)[]): void {
+function drawLand(
+  frame: Frame,
+  layers: (VectorTileLayer | undefined)[],
+  { landuse, parks }: VectorLayerVisibility,
+): void {
   const { context, theme, view } = frame;
   const groups = groupBy(layers.flatMap(polygonsOf), ({ properties }) => classifyLand(properties));
   for (const key of LAND_FILL_ORDER) {
     const group = groups.get(key);
-    if (group) {
+    if (group && (key === "park" || key === "reserve" ? parks : landuse)) {
       context.fillStyle = theme[key];
       context.fill(pathOf(group, view));
     }

@@ -1,6 +1,6 @@
 import { decodeElevationsChecked } from "./encoding.js";
 import { decodePng, isPng } from "./png.js";
-import { renderVectorTile, type VectorRenderOptions } from "./vector/render.js";
+import { renderVectorTile } from "./vector/render.js";
 import type { DecodeJobs, DecodeKind, RgbaImage } from "./worker-protocol.js";
 
 function ascii(bytes: Uint8Array, start: number, text: string): boolean {
@@ -127,7 +127,10 @@ function createCanvas(size: number): OffscreenCanvas | HTMLCanvasElement {
   return canvas;
 }
 
-function drawVector(bytes: ArrayBuffer, options: VectorRenderOptions): Promise<ImageBitmap> {
+function drawVector(
+  bytes: ArrayBuffer,
+  options: DecodeJobs["vector"]["input"],
+): Promise<ImageBitmap> {
   const canvas = createCanvas(Math.round(options.tileSize * options.pixelRatio));
   // Software rendering: many tiny paths, and the GPU is busy with the globe.
   const context = canvas.getContext("2d", { willReadFrequently: true }) as
@@ -152,7 +155,7 @@ export async function performDecode<K extends DecodeKind>(
     return toFlippedBitmap(new Blob([bytes], { type }));
   }
   if (kind === "vector") {
-    return drawVector(bytes, input as VectorRenderOptions);
+    return drawVector(bytes, input as DecodeJobs["vector"]["input"]);
   }
   const image = await decodeRgba(bytes);
   if (kind === "rgba") {
