@@ -595,6 +595,16 @@ describe("coverage", () => {
     expect(row).toEqual([true, false, false, true]);
     const { provider: world } = await open(pyramidArchive(1, { bounds: [0, 0, 0, 0] }));
     expect(world.getTileDataAvailable(0, 0, 1)).toBe(true);
+    const { provider: full } = await open(pyramidArchive(1, { bounds: [-180, -90, 180, 90] }));
+    expect(full.getTileDataAvailable(0, 0, 1)).toBe(true);
+  });
+
+  it.each<[string, [number, number, number, number]]>([
+    ["north polar only [-180, 86, 180, 90]", [-180, 86, 180, 90]],
+    ["south polar only [-180, -90, 180, -86]", [-180, -90, 180, -86]],
+    ["zero-width wrap [180, -90, -180, 90]", [180, -90, -180, 90]],
+  ])("rejects degenerate %s bounds", async (_name, bounds) => {
+    await expect(open(pyramidArchive(2, { bounds }))).rejects.toThrow("Invalid PMTiles header");
   });
 
   it("resolves to undefined outside coverage without touching the archive", async () => {

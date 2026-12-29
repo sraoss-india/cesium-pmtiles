@@ -1,3 +1,4 @@
+import { Cartesian3, Cartographic, Math as CesiumMath, WebMercatorTilingScheme } from "cesium";
 import { assertFiniteHeight } from "./encoding.js";
 import type { AncestorOffset, TileCoordinates } from "./tile-store.js";
 import type { HeightRaster } from "./worker-protocol.js";
@@ -24,15 +25,30 @@ export function fillVoids(
   { heights, width, height }: HeightRaster,
   { x, y, level }: TileCoordinates,
   fallback: FallbackHeight,
+  tilingScheme = new WebMercatorTilingScheme(),
 ): void {
-  const count = 2 ** level;
+  if (typeof fallback !== "function") {
+    for (let i = 0; i < heights.length; i++) {
+      if (Number.isNaN(heights[i])) {
+        assertFiniteHeight("fallbackHeight", fallback);
+        heights[i] = fallback;
+      }
+    }
+    return;
+  }
+  const native = tilingScheme.tileXYToNativeRectangle(x, y, level);
+  const point = new Cartesian3();
+  const cartographic = new Cartographic();
   for (let row = 0, i = 0; row < height; row++) {
-    const mercatorAngle = Math.PI * (1 - (2 * (y + (row + 0.5) / height)) / count);
-    const latitude = (Math.atan(Math.sinh(mercatorAngle)) * 180) / Math.PI;
+    point.y = CesiumMath.lerp(native.north, native.south, (row + 0.5) / height);
     for (let column = 0; column < width; column++, i++) {
       if (Number.isNaN(heights[i])) {
-        const longitude = ((x + (column + 0.5) / width) / count) * 360 - 180;
-        const value = typeof fallback === "function" ? fallback(longitude, latitude) : fallback;
+        point.x = CesiumMath.lerp(native.west, native.east, (column + 0.5) / width);
+        tilingScheme.projection.unproject(point, cartographic);
+        const value = fallback(
+          CesiumMath.toDegrees(cartographic.longitude),
+          CesiumMath.toDegrees(cartographic.latitude),
+        );
         assertFiniteHeight("fallbackHeight", value);
         heights[i] = value;
       }

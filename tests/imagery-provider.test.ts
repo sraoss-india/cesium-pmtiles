@@ -1,4 +1,4 @@
-import { Math as CesiumMath, Request, WebMercatorTilingScheme } from "cesium";
+import { Math as CesiumMath, Rectangle, Request, WebMercatorTilingScheme } from "cesium";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PMTilesImageryProvider,
@@ -202,6 +202,56 @@ describe("PMTilesImageryProvider", () => {
     provider.destroy();
     await expect(cached).rejects.toThrow("destroyed");
     await expect(outside).rejects.toThrow("destroyed");
+  });
+
+  it.each<[string, [number, number, number, number], boolean]>([
+    ["full world [-180, -90, 180, 90]", [-180, -90, 180, 90], false],
+    [
+      "Mercator edge [-180, -85.0511287798066, 180, 85.0511287798066]",
+      [-180, -85.0511287798066, 180, 85.0511287798066],
+      false,
+    ],
+    ["unspecified [0, 0, 0, 0]", [0, 0, 0, 0], false],
+    ["antimeridian crossing [170, -90, -170, 90]", [170, -90, -170, 90], true],
+  ])("clamps rectangle inside tilingScheme for %s", async (_name, bounds, crossesAntimeridian) => {
+    const { provider } = await open(quad(), { bounds });
+    const scheme = provider.tilingScheme;
+    const max = scheme.rectangle;
+    const rect = provider.rectangle;
+    expect(rect.north).toBeLessThanOrEqual(max.north);
+    expect(rect.south).toBeGreaterThanOrEqual(max.south);
+    expect(rect.west).toBeGreaterThanOrEqual(max.west);
+    expect(rect.east).toBeLessThanOrEqual(max.east);
+    if (crossesAntimeridian) {
+      expect(rect.west).toBeGreaterThan(rect.east);
+      expect(CesiumMath.toDegrees(rect.west)).toBeCloseTo(170, 6);
+      expect(CesiumMath.toDegrees(rect.east)).toBeCloseTo(-170, 6);
+    }
+    const corners = [
+      Rectangle.southwest(rect),
+      Rectangle.southeast(rect),
+      Rectangle.northwest(rect),
+      Rectangle.northeast(rect),
+    ];
+    for (const level of [0, 1, 2, 5, 10, 14]) {
+      const maxIndex = 2 ** level - 1;
+      for (const corner of corners) {
+        const xy = scheme.positionToTileXY(corner, level);
+        expect(xy, `level ${level} corner ${corner}`).toBeDefined();
+        expect(xy.x).toBeGreaterThanOrEqual(0);
+        expect(xy.x).toBeLessThanOrEqual(maxIndex);
+        expect(xy.y).toBeGreaterThanOrEqual(0);
+        expect(xy.y).toBeLessThanOrEqual(maxIndex);
+      }
+    }
+  });
+
+  it.each<[string, [number, number, number, number]]>([
+    ["north polar only [-180, 86, 180, 90]", [-180, 86, 180, 90]],
+    ["south polar only [-180, -90, 180, -86]", [-180, -90, 180, -86]],
+    ["zero-width wrap [180, -90, -180, 90]", [180, -90, -180, 90]],
+  ])("rejects degenerate %s bounds", async (_name, bounds) => {
+    await expect(open(quad(), { bounds })).rejects.toThrow("Invalid PMTiles header");
   });
 
   it("cleans up on destroy", async () => {

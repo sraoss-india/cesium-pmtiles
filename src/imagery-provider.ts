@@ -8,7 +8,7 @@ import {
   Rectangle,
   type Request,
   type TileDiscardPolicy,
-  WebMercatorTilingScheme,
+  type WebMercatorTilingScheme,
 } from "cesium";
 import { type Header, type PMTiles, TileType } from "pmtiles";
 import {
@@ -114,7 +114,7 @@ interface ImageSource {
 /** Serves raster and vector PMTiles archives as CesiumJS imagery. */
 export class PMTilesImageryProvider implements ImageryProvider {
   /** Web Mercator, as in all PMTiles archives. */
-  readonly tilingScheme = new WebMercatorTilingScheme();
+  readonly tilingScheme: WebMercatorTilingScheme;
   /** Raised by Cesium when a tile fails. Without a listener it logs the failure. */
   readonly errorEvent: CesiumEvent = new CesiumEvent();
   /** Bounds of the archive, outside of which Cesium requests nothing. */
@@ -182,12 +182,12 @@ export class PMTilesImageryProvider implements ImageryProvider {
     this.#archive = archive;
     this.#options = options;
     this.header = header;
+    this.tilingScheme = coverage.tilingScheme;
     this.tileWidth = tileSize;
     this.tileHeight = tileSize;
     this.minimumLevel = coverage.minZoom;
     this.hasAlphaChannel = header.tileType !== TileType.Jpeg || options.tileRenderer !== undefined;
-    const { west, south, east, north } = coverage.bounds;
-    this.rectangle = Rectangle.fromDegrees(west, south, east, north);
+    this.rectangle = Rectangle.clone(coverage.rectangle);
 
     this.#tileRenderer = options.tileRenderer;
     const fallbackToParent = options.fallbackToParent ?? true;
