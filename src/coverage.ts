@@ -1,8 +1,11 @@
+import { Cartographic, Math as CesiumMath, Rectangle, WebMercatorTilingScheme } from "cesium";
 import type { Header } from "pmtiles";
 
-const MAX_LATITUDE = 85.0511287798066;
-/** PMTiles headers store degrees with 1e-7 resolution, so bounds are only that exact. */
-const HEADER_RESOLUTION_DEGREES = 1e-7;
+/**
+ * PMTiles headers round degrees to 1e-7° steps, so rounding error is at most
+ * 0.5e-7° plus float64 epsilon at ±180°.
+ */
+const HALF_HEADER_RESOLUTION_RADIANS = CesiumMath.toRadians(0.5e-7) + CesiumMath.EPSILON14;
 
 export interface TileRange {
   startX: number;
@@ -11,42 +14,25 @@ export interface TileRange {
   endY: number;
 }
 
-export interface GeographicBounds {
-  west: number;
-  south: number;
-  east: number;
-  north: number;
-}
-
-function mercatorX(longitude: number): number {
-  return (longitude + 180) / 360;
-}
-
-function mercatorY(latitude: number): number {
-  const sin = Math.sin((latitude * Math.PI) / 180);
-  return 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
-/** First and last tile overlapping `[from, to]` (in 0..1), ignoring slivers below header precision. */
-function tileSpan(from: number, to: number, count: number): [number, number] {
-  const tolerance = (HEADER_RESOLUTION_DEGREES / 360) * count;
-  const last = count - 1;
-  const start = clamp(Math.floor(from * count + tolerance), 0, last);
-  const end = clamp(Math.ceil(to * count - tolerance) - 1, start, last);
-  return [start, end];
+/** Pulls both ends of a non-empty radian span inward by header precision, or uses its midpoint. */
+function insetSpan(from: number, to: number): [number, number] {
+  const start = from + HALF_HEADER_RESOLUTION_RADIANS;
+  const end = to - HALF_HEADER_RESOLUTION_RADIANS;
+  if (start <= end) {
+    return [start, end];
+  }
+  const middle = (from + to) / 2;
+  return [middle, middle];
 }
 
 /** The zoom range and Web Mercator tile ranges declared by a PMTiles header. */
 export class ArchiveCoverage {
   readonly minZoom: number;
   readonly maxZoom: number;
-  readonly bounds: Readonly<GeographicBounds>;
+  readonly tilingScheme: WebMercatorTilingScheme;
+  readonly rectangle: Rectangle;
 
-  constructor(header: Header) {
+  constructor(header: Header, tilingScheme = new WebMercatorTilingScheme()) {
     const { minZoom, maxZoom, minLon, minLat, maxLon, maxLat } = header;
     if (minZoom > maxZoom) {
       throw new Error(`Invalid PMTiles header: minZoom ${minZoom} exceeds maxZoom ${maxZoom}`);
@@ -56,33 +42,58 @@ export class ArchiveCoverage {
     }
     this.minZoom = minZoom;
     this.maxZoom = maxZoom;
+    this.tilingScheme = tilingScheme;
+
+    const scheme = tilingScheme.rectangle;
     // Some writers leave the bounds zeroed; that means "unspecified", not Null Island.
     const unspecified = minLon === 0 && minLat === 0 && maxLon === 0 && maxLat === 0;
-    this.bounds = unspecified
-      ? { west: -180, south: -MAX_LATITUDE, east: 180, north: MAX_LATITUDE }
-      : {
-          west: clamp(minLon, -180, 180),
-          south: clamp(minLat, -MAX_LATITUDE, MAX_LATITUDE),
-          east: clamp(maxLon, -180, 180),
-          north: clamp(maxLat, -MAX_LATITUDE, MAX_LATITUDE),
-        };
+    if (unspecified) {
+      this.rectangle = Rectangle.clone(scheme);
+      return;
+    }
+    const west = CesiumMath.clamp(CesiumMath.toRadians(minLon), scheme.west, scheme.east);
+    const south = CesiumMath.clamp(CesiumMath.toRadians(minLat), scheme.south, scheme.north);
+    const east = CesiumMath.clamp(CesiumMath.toRadians(maxLon), scheme.west, scheme.east);
+    const north = CesiumMath.clamp(CesiumMath.toRadians(maxLat), scheme.south, scheme.north);
+    if (south >= north) {
+      throw new Error(
+        `Invalid PMTiles header: bounds [${minLon}, ${minLat}, ${maxLon}, ${maxLat}] do not overlap Web Mercator`,
+      );
+    }
+    if (west === east || (west === scheme.east && east === scheme.west)) {
+      throw new Error(
+        `Invalid PMTiles header: bounds [${minLon}, ${minLat}, ${maxLon}, ${maxLat}] have zero longitude width`,
+      );
+    }
+    this.rectangle = new Rectangle(west, south, east, north);
   }
 
   /** Tile ranges intersecting the bounds: two when they cross the antimeridian. */
   rangesAtLevel(level: number): TileRange[] {
-    const { west, south, east, north } = this.bounds;
-    const count = 2 ** level;
-    const [startY, endY] = tileSpan(mercatorY(north), mercatorY(south), count);
-    const spans =
+    const { west, south, east, north } = this.rectangle;
+    const scheme = this.tilingScheme.rectangle;
+    const [southIn, northIn] = insetSpan(south, north);
+    const spans: [number, number][] =
       west <= east
-        ? [[west, east] as const]
-        : ([
-            [west, 180],
-            [-180, east],
-          ] as const);
+        ? [[west, east]]
+        : [
+            ...(west < scheme.east ? [[west, scheme.east] as [number, number]] : []),
+            ...(scheme.west < east ? [[scheme.west, east] as [number, number]] : []),
+          ];
     return spans.map(([from, to]) => {
-      const [startX, endX] = tileSpan(mercatorX(from), mercatorX(to), count);
-      return { startX, endX, startY, endY };
+      const [westIn, eastIn] = insetSpan(from, to);
+      const northWest = this.tilingScheme.positionToTileXY(
+        new Cartographic(westIn, northIn),
+        level,
+      );
+      const southEast = this.tilingScheme.positionToTileXY(
+        new Cartographic(eastIn, southIn),
+        level,
+      );
+      if (!northWest || !southEast) {
+        throw new Error(`Tile coordinates out of range at level ${level}`);
+      }
+      return { startX: northWest.x, endX: southEast.x, startY: northWest.y, endY: southEast.y };
     });
   }
 

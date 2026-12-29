@@ -6,7 +6,7 @@ import {
   type TerrainData,
   TerrainProvider,
   TileAvailability,
-  WebMercatorTilingScheme,
+  type WebMercatorTilingScheme,
 } from "cesium";
 import { type Header, type PMTiles, TileType } from "pmtiles";
 import {
@@ -93,7 +93,7 @@ export interface PMTilesTerrainProviderOptions extends Partial<ElevationGuards>,
 /** Serves Terrain-RGB style raster PMTiles archives as CesiumJS terrain. */
 export class PMTilesTerrainProvider implements TerrainProvider {
   /** Web Mercator, as in all PMTiles archives. */
-  readonly tilingScheme = new WebMercatorTilingScheme();
+  readonly tilingScheme: WebMercatorTilingScheme;
   /** Raised by Cesium when a tile fails. Without a listener it logs the failure. */
   readonly errorEvent: CesiumEvent<TerrainProvider.ErrorEvent> = new CesiumEvent();
   /** Elevation archives do not tell water from land. */
@@ -165,6 +165,7 @@ export class PMTilesTerrainProvider implements TerrainProvider {
     }
 
     this.#archive = archive;
+    this.tilingScheme = coverage.tilingScheme;
     this.header = header;
     this.gridSize = gridSize;
     this.hasVertexNormals = options.requestVertexNormals ?? false;
@@ -205,7 +206,7 @@ export class PMTilesTerrainProvider implements TerrainProvider {
           this.#warnAboutEncoding(tile);
         }
         if (typeof fallbackHeight === "function") {
-          fillVoids(raster, tile, fallbackHeight);
+          fillVoids(raster, tile, fallbackHeight, this.tilingScheme);
         }
         return raster;
       },
@@ -402,7 +403,7 @@ export class PMTilesTerrainProvider implements TerrainProvider {
       width: size,
       height: size,
     };
-    fillVoids(raster, tile, this.#fallbackHeight);
+    fillVoids(raster, tile, this.#fallbackHeight, this.tilingScheme);
     const data = this.#terrainData(neighborhoodOf(raster), tile, tile.level > 0);
     // Cesium would interpolate between vertices that are hundreds of kilometres apart.
     data.upsample = async (_scheme, _x, _y, _level, x, y, level) =>

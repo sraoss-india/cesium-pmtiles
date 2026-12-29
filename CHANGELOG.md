@@ -3,6 +3,28 @@
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0,
 minor versions may contain breaking changes.
 
+## 0.1.3 (2026-12-29)
+
+- Fixed a CesiumJS 3D render-loop crash (`DeveloperError`) on full-world PMTiles
+  archives (e.g. `[-180, -90, 180, 90]`, `±85.0511287798066°`, or unspecified
+  `[0, 0, 0, 0]` header bounds) caused by `PMTilesImageryProvider.rectangle`
+  rounding past `WebMercatorTilingScheme.rectangle` at the poles.
+- Derived `ArchiveCoverage` bounds and tile ranges directly from Cesium's
+  `WebMercatorTilingScheme` (`tilingScheme.rectangle` and `positionToTileXY`),
+  removing parallel Mercator projection math (including in `fillVoids`) and
+  sharing the scheme instance with `PMTilesImageryProvider` and
+  `PMTilesTerrainProvider`.
+- Tightened `ArchiveCoverage`'s inward boundary tolerance to half a PMTiles E7
+  quantization step (`0.5e-7°`) plus `CesiumMath.EPSILON14`, so edge tiles
+  genuinely overlapped by rounded headers are preserved without bleeding across
+  exact tile boundaries.
+- Rejected PMTiles headers whose projected Web Mercator coverage is empty
+  (polar-only latitudes or zero-width longitudes such as `[180, -90, -180, 90]`)
+  in `ArchiveCoverage`, so neither `PMTilesImageryProvider` nor
+  `PMTilesTerrainProvider` advertises tiles outside valid coverage.
+- Preserved valid antimeridian-crossing bounds (`west > east`) and skipped
+  zero-width half-spans such as `[180, -10, -170, 10]` or `[170, -10, -180, 10]`.
+
 ## 0.1.2 (2026-12-26)
 
 - `vectorLayers` option of `PMTilesImageryProvider` and `renderVectorTile`: hides

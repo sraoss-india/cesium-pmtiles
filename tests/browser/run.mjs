@@ -50,6 +50,15 @@ const archives = {
       )
       .concat(tile(0, 0, 0, (_u, v) => (v < 0.5 ? [255, 0, 0] : [0, 0, 255]))),
   ),
+  // Full-world ±90° and unspecified [0, 0, 0, 0] bounds (Protomaps planet regression).
+  "/world-90.pmtiles": buildArchive(
+    [tile(0, 0, 0, (_u, v) => (v < 0.5 ? [255, 0, 0] : [0, 0, 255]))],
+    { bounds: [-180, -90, 180, 90] },
+  ),
+  "/world-zero.pmtiles": buildArchive(
+    [tile(0, 0, 0, (_u, v) => (v < 0.5 ? [255, 0, 0] : [0, 0, 255]))],
+    { bounds: [0, 0, 0, 0] },
+  ),
   // South-east of 0,0. Every tile shows the same town.
   "/basemap.pmtiles": buildArchive(
     [12, 13].flatMap((z) => {
@@ -556,6 +565,61 @@ try {
   console.log(
     "ok - globe: with and without normals, regional terrain without a root tile, imagery orientation, sampling",
   );
+
+  for (const url of ["/world-90.pmtiles", "/world-zero.pmtiles"]) {
+    const pageErrors = [];
+    const worldTab = await open("/");
+    worldTab.on("pageerror", (error) => pageErrors.push(error.message));
+    const world = await worldTab.evaluate(async (archiveUrl) => {
+      const imagery = await lib.PMTilesImageryProvider.fromUrl(archiveUrl);
+      const errors = [];
+      const renderErrors = [];
+      imagery.errorEvent.addEventListener((error) => errors.push(error.message));
+      const widget = new Cesium.CesiumWidget("globe", {
+        baseLayer: new Cesium.ImageryLayer(imagery),
+        skyBox: false,
+        skyAtmosphere: false,
+      });
+      const { scene } = widget;
+      scene.renderError.addEventListener((_scene, error) =>
+        renderErrors.push(String(error?.message ?? error)),
+      );
+      scene.globe.showGroundAtmosphere = false;
+      widget.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(0, 80, 8_000_000) });
+      const deadline = performance.now() + 30_000;
+      let quiet = 0;
+      while (quiet < 5 && performance.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        quiet = scene.globe.tilesLoaded ? quiet + 1 : 0;
+      }
+      scene.render();
+      const overlay = document.querySelector(".cesium-widget-errorPanel");
+      const scheme = imagery.tilingScheme.rectangle;
+      const rect = imagery.rectangle;
+      const inBounds =
+        rect.north <= scheme.north &&
+        rect.south >= scheme.south &&
+        rect.west >= scheme.west &&
+        rect.east <= scheme.east;
+      widget.destroy();
+      imagery.destroy();
+      return {
+        settled: quiet >= 5,
+        inBounds,
+        errors,
+        renderErrors,
+        overlayText: overlay ? overlay.textContent : "",
+      };
+    }, url);
+    await worldTab.close();
+    assert.ok(world.settled, `${url}: full-world globe tiles finish loading`);
+    assert.ok(world.inBounds, `${url}: provider.rectangle stays within tilingScheme.rectangle`);
+    assert.deepEqual(world.errors, [], `${url}: no provider errors`);
+    assert.deepEqual(world.renderErrors, [], `${url}: no render-loop errors`);
+    assert.equal(world.overlayText, "", `${url}: no Cesium error panel`);
+    assert.deepEqual(pageErrors, [], `${url}: no uncaught page errors`);
+  }
+  console.log("ok - globe: full-world [-180, -90, 180, 90] and [0, 0, 0, 0] render cleanly");
 
   const strict = await open("/csp");
   const csp = await strict.evaluate(async () => {
